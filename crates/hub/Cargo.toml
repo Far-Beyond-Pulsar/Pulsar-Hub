@@ -28,6 +28,7 @@ pulsar_install_layout.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
+toml_edit = "0.22"
 
 # Async
 smol.workspace = true

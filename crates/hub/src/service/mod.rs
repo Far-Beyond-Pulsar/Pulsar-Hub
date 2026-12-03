@@ -3,6 +3,7 @@ pub mod cloud_service;
 pub mod dependency_service;
 pub mod download;
 pub mod engine_package;
+pub mod engine_switch;
 pub mod git_service;
 pub mod github_archive;
 pub mod home_feed;

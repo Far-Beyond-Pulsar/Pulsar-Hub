@@ -21,6 +21,12 @@ pub struct EnginePrompt {
     pub project_name: String,
     pub project_path: String,
     pub required: String,
+    /// Whether the list of other engine versions is open.
+    pub choosing: bool,
+    /// The version picked from that list, awaiting the final warning.
+    pub switch_to: Option<crate::service::engine_switch::EngineChoice>,
+    /// Why the last switch failed.
+    pub error: Option<String>,
 }
 
 // ── Navigation ────────────────────────────────────────────────────────────

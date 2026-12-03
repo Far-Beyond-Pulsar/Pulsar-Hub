@@ -2619,12 +2619,72 @@ impl EntryScreen {
             project_name,
             project_path: project_path.to_string_lossy().to_string(),
             required,
+            choosing: false,
+            switch_to: None,
+            error: None,
         });
         cx.notify();
     }
 
     pub(crate) fn close_engine_prompt(&mut self, cx: &mut Context<Self>) {
         self.state.ui.engine_prompt = None;
+        cx.notify();
+    }
+
+    /// Open or close the prompt's list of other engine versions.
+    pub(crate) fn toggle_engine_choices(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.state.ui.engine_prompt.as_mut() else {
+            return;
+        };
+        prompt.choosing = !prompt.choosing;
+        prompt.error = None;
+        if prompt.choosing
+            && self.state.versions.available_releases.is_empty()
+            && !self.state.versions.fetching
+        {
+            self.refresh_versions(cx);
+        }
+        cx.notify();
+    }
+
+    /// Ask for the final confirmation before moving to `choice`; `None` goes
+    /// back to the prompt.
+    pub(crate) fn confirm_engine_switch(
+        &mut self,
+        choice: Option<crate::service::engine_switch::EngineChoice>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(prompt) = self.state.ui.engine_prompt.as_mut() {
+            prompt.choosing = false;
+            prompt.switch_to = choice;
+            cx.notify();
+        }
+    }
+
+    /// Point the project at the confirmed version, downloading it if needed.
+    pub(crate) fn switch_engine_from_prompt(&mut self, cx: &mut Context<Self>) {
+        use crate::service::engine_switch;
+        let Some(prompt) = self.state.ui.engine_prompt.as_mut() else {
+            return;
+        };
+        let Some(choice) = prompt.switch_to.take() else {
+            return;
+        };
+        if let Err(e) = engine_switch::set_project_engine_version(
+            std::path::Path::new(&prompt.project_path),
+            &engine_switch::requirement_for(&choice.version),
+        ) {
+            tracing::error!("Failed to switch the engine version: {}", e);
+            prompt.error = Some(e);
+            cx.notify();
+            return;
+        }
+        self.state.ui.engine_prompt = None;
+        // The tag itself, not "whatever satisfies the new requirement": a
+        // numbered requirement is a minimum and would pick the newest release.
+        if !choice.installed {
+            self.install_release_by_tag(choice.version, cx);
+        }
         cx.notify();
     }
 

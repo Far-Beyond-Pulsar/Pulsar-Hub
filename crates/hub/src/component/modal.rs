@@ -36,8 +36,10 @@ pub fn render_modal(
         })
         .child(
             v_flex()
-                .w_full()
-                .max_w(px(480.0))
+                // A definite width: with `w_full` and a max, wrapped text is
+                // measured at the window's width and spills out of the card.
+                .w(px(480.0))
+                .max_w_full()
                 .p_6()
                 .gap_4()
                 .rounded_xl()

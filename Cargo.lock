@@ -5701,6 +5701,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.1.4+spec-1.1.0",
+ "toml_edit 0.22.27",
  "tracing",
  "ui",
  "ui_auth",
@@ -5720,7 +5721,7 @@ dependencies = [
 
 [[package]]
 name = "pulsar-installer"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "anyhow",
  "bsdiff",

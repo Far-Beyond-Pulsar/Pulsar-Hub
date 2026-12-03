@@ -6,27 +6,63 @@ use ui::{
 };
 
 use crate::component::render_modal;
+use crate::core::types::EnginePrompt;
 use crate::screen::EntryScreen;
+use crate::service::engine_switch::{self, EngineChoice};
 
 pub fn render_engine_install_prompt(
     screen: &mut EntryScreen,
     cx: &mut Context<EntryScreen>,
 ) -> gpui::AnyElement {
-    let theme = cx.theme();
     let Some(prompt) = screen.state.ui.engine_prompt.clone() else {
         return div().into_any_element();
     };
+    match prompt.switch_to.clone() {
+        Some(choice) => render_switch_warning(&prompt, choice, cx),
+        None => render_required(screen, &prompt, cx),
+    }
+}
+
+fn warning_title(text: &'static str, color: Hsla) -> impl IntoElement {
+    h_flex()
+        .gap_2()
+        .items_center()
+        .child(
+            Icon::new(IconName::WarningTriangle)
+                .size(px(18.))
+                .text_color(color),
+        )
+        .child(div().child(text))
+}
+
+fn render_required(
+    screen: &mut EntryScreen,
+    prompt: &EnginePrompt,
+    cx: &mut Context<EntryScreen>,
+) -> gpui::AnyElement {
+    let choices = prompt.choosing.then(|| {
+        engine_switch::engine_choices(
+            &screen.state.versions.installed,
+            &screen.state.versions.available_releases,
+            &prompt.required,
+        )
+    });
+    let fetching = screen.state.versions.fetching;
+    let dropdown = Button::new("engine-prompt-switch")
+        .label("Switch engine version")
+        .icon(if prompt.choosing {
+            IconName::ChevronUp
+        } else {
+            IconName::ChevronDown
+        })
+        .compact()
+        .ghost()
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_engine_choices(cx)));
+    let list = choices.map(|choices| render_choices(choices, fetching, cx));
+    let theme = cx.theme();
 
     render_modal(
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child(
-                Icon::new(IconName::WarningTriangle)
-                    .size(px(18.))
-                    .text_color(theme.warning),
-            )
-            .child(div().child("Engine Required")),
+        warning_title("Engine Required", theme.warning),
         v_flex()
             .gap_4()
             .child(div().text_sm().text_color(theme.foreground).child(format!(
@@ -39,32 +75,156 @@ pub fn render_engine_install_prompt(
                     .text_color(theme.muted_foreground)
                     .child("Would you like to install it automatically?"),
             )
+            .children(list)
+            .children(prompt.error.clone().map(|error| {
+                div().text_sm().text_color(theme.danger).child(error)
+            }))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .justify_between()
+                    .child(dropdown)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("engine-prompt-cancel")
+                                    .label("Not now")
+                                    .compact()
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_engine_prompt(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("engine-prompt-install")
+                                    .label("Install")
+                                    .primary()
+                                    .compact()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.install_engine_from_prompt(cx);
+                                    })),
+                            ),
+                    ),
+            ),
+        Some(std::rc::Rc::new(|this, _, cx| {
+            this.close_engine_prompt(cx);
+        })),
+        cx,
+    )
+    .into_any_element()
+}
+
+/// The dropped-down list of versions, inside the dialog's own card.
+fn render_choices(
+    choices: Vec<EngineChoice>,
+    fetching: bool,
+    cx: &mut Context<EntryScreen>,
+) -> impl IntoElement {
+    let (muted, border, hover) = {
+        let theme = cx.theme();
+        (
+            theme.muted_foreground,
+            theme.border,
+            theme.secondary.opacity(0.4),
+        )
+    };
+    let note = if fetching {
+        Some("Loading releases…")
+    } else if choices.is_empty() {
+        Some("No other engine versions found.")
+    } else {
+        None
+    };
+    let rows = choices.into_iter().enumerate().map(|(index, choice)| {
+        let status = if choice.installed {
+            "Installed"
+        } else {
+            "Download"
+        };
+        h_flex()
+            .id(("engine-choice", index))
+            .flex_shrink_0()
+            .w_full()
+            .px_3()
+            .py_2()
+            .gap_3()
+            .justify_between()
+            .text_sm()
+            .cursor_pointer()
+            .hover(move |this| this.bg(hover))
+            .child(div().min_w_0().truncate().child(choice.version.clone()))
+            .child(div().text_xs().text_color(muted).child(status))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.confirm_engine_switch(Some(choice.clone()), cx);
+            }))
+    });
+    v_flex()
+        .id("engine-choices")
+        .w_full()
+        .max_h(px(220.))
+        .overflow_y_scroll()
+        .rounded_md()
+        .border_1()
+        .border_color(border)
+        .children(rows)
+        .children(note.map(|note| div().px_3().py_2().text_sm().text_color(muted).child(note)))
+}
+
+/// The last stop before the project's engine version is rewritten.
+fn render_switch_warning(
+    prompt: &EnginePrompt,
+    choice: EngineChoice,
+    cx: &mut Context<EntryScreen>,
+) -> gpui::AnyElement {
+    let requirement = engine_switch::requirement_for(&choice.version);
+    let confirm = if choice.installed {
+        "Switch anyway"
+    } else {
+        "Switch and install"
+    };
+    let theme = cx.theme();
+
+    render_modal(
+        warning_title("Switching Engine Is Dangerous", theme.danger),
+        v_flex()
+            .gap_4()
+            .child(div().text_sm().text_color(theme.foreground).child(format!(
+                "“{}” was made for engine “{}”. Its Pulsar.toml will be changed to “{}”.",
+                prompt.project_name, prompt.required, requirement
+            )))
+            .child(div().text_sm().text_color(theme.danger).child(
+                "A different engine may fail to open the project, break scenes, assets or \
+                 plugins, or save them in a form the old engine can’t read. Commit or back up \
+                 the project first.",
+            ))
             .child(
                 h_flex()
                     .w_full()
                     .gap_2()
                     .justify_end()
                     .child(
-                        Button::new("engine-prompt-cancel")
-                            .label("Not now")
+                        Button::new("engine-switch-back")
+                            .label("Cancel")
                             .compact()
                             .ghost()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.close_engine_prompt(cx);
+                                this.confirm_engine_switch(None, cx);
                             })),
                     )
                     .child(
-                        Button::new("engine-prompt-install")
-                            .label("Install")
-                            .primary()
+                        Button::new("engine-switch-confirm")
+                            .label(confirm)
+                            .danger()
                             .compact()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.install_engine_from_prompt(cx);
+                                this.switch_engine_from_prompt(cx);
                             })),
                     ),
             ),
         Some(std::rc::Rc::new(|this, _, cx| {
-            this.close_engine_prompt(cx);
+            this.confirm_engine_switch(None, cx);
         })),
         cx,
     )
