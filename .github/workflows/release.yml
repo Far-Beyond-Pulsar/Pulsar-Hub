@@ -140,6 +140,18 @@ jobs:
       - name: Install Cargo Packager
         shell: bash
         run: cargo install cargo-packager --locked --version 0.11.8
+      # cargo-packager writes the AppImage entry point with mode 0764, which appimagetool refuses: others
+      # could not run the AppImage. It uses a copy already in its cache, so put one there everyone can run.
+      - name: Fetch the AppImage entry point
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$HOME/.cache/.cargo-packager/AppImage"
+          file="AppRun-$(uname -m)"
+          mkdir -p "$tools"
+          curl -fsSL --retry 3 -o "$tools/$file" "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/$file"
+          chmod 755 "$tools/$file"
       - name: Build release binary
         shell: bash
         run: cargo build --release --target "${{ matrix.target }}" -p pulsar-installer
