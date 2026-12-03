@@ -2758,6 +2758,7 @@ impl EntryScreen {
             return;
         };
         let url = asset.browser_download_url.clone();
+        let digest = asset.digest.clone();
         let dest = crate::service::installer_service::version_install_path(&tag);
         let dl_id = format!("engine-{}", tag);
 
@@ -2797,6 +2798,7 @@ impl EntryScreen {
                     &dest,
                     &dl_tag,
                     progress_clone,
+                    digest.as_deref(),
                 )
             });
 

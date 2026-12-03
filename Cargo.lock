@@ -5720,7 +5720,7 @@ dependencies = [
 
 [[package]]
 name = "pulsar-installer"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "bsdiff",
@@ -10905,6 +10905,11 @@ dependencies = [
 ]
 
 [[patch.unused]]
+name = "pulsar_scenedb"
+version = "0.1.0"
+source = "git+https://github.com/Far-Beyond-Pulsar//SceneDB?rev=017252c3c84331a29e53eaa627185597954a3241#017252c3c84331a29e53eaa627185597954a3241"
+
+[[patch.unused]]
 name = "pulsar_reflection"
 version = "0.1.0"
 source = "git+https://github.com/Far-Beyond-Pulsar//Pulsar-Reflection?rev=3ea37fc5e2819a24fe6a2a6c9d10c82ec985dc96#3ea37fc5e2819a24fe6a2a6c9d10c82ec985dc96"
@@ -10918,11 +10923,6 @@ source = "git+https://github.com/Far-Beyond-Pulsar//Pulsar-Reflection?rev=3ea37f
 name = "pulsar_reflection_derive"
 version = "0.1.0"
 source = "git+https://github.com/Far-Beyond-Pulsar//Pulsar-Reflection?rev=3ea37fc5e2819a24fe6a2a6c9d10c82ec985dc96#3ea37fc5e2819a24fe6a2a6c9d10c82ec985dc96"
-
-[[patch.unused]]
-name = "pulsar_scenedb"
-version = "0.1.0"
-source = "git+https://github.com/Far-Beyond-Pulsar//SceneDB?rev=017252c3c84331a29e53eaa627185597954a3241#017252c3c84331a29e53eaa627185597954a3241"
 
 [[patch.unused]]
 name = "pulsar_reflection"

@@ -509,6 +509,9 @@ pub fn find_platform_asset(release: &GitHubRelease) -> Option<&GitHubAsset> {
     } else {
         arch.as_str()
     };
+    if let Some(package) = super::engine_package::find_asset(release, &os, &arch) {
+        return Some(package);
+    }
     #[cfg(target_os = "macos")]
     if let Some(app_bundle) = find_macos_app_bundle_asset(release, asset_arch) {
         return Some(app_bundle);
@@ -543,7 +546,12 @@ pub fn find_platform_asset(release: &GitHubRelease) -> Option<&GitHubAsset> {
     }
     release.assets.iter().find(|a| {
         let n = a.name.to_lowercase();
-        n.contains(&os) && n.contains(asset_arch) && !n.ends_with(".sig") && !n.ends_with(".sha256")
+        n.contains(&os)
+            && n.contains(asset_arch)
+            && !n.ends_with(".sig")
+            && !n.ends_with(".sha256")
+            // A relay is a server, not an engine.
+            && !n.contains("relay")
     })
 }
 
@@ -624,18 +632,12 @@ pub fn download_and_extract_blocking(
         }
         if is_zip {
             extract_zip(archive_path, dest_dir).map_err(|e| e.to_string())?;
-            #[cfg(target_os = "macos")]
-            prepare_macos_engine_app(dest_dir, version).map_err(|e| e.to_string())?;
-            #[cfg(not(target_os = "macos"))]
-            {
-                flatten_archive_root(dest_dir);
-                place_engine_binary_at_root(dest_dir);
-            }
         } else if is_tar_gz {
             extract_tar_gz(archive_path, dest_dir).map_err(|e| e.to_string())?;
-            #[cfg(target_os = "macos")]
-            prepare_macos_engine_app(dest_dir, version).map_err(|e| e.to_string())?;
         }
+        finish_archive(dest_dir, is_zip)?;
+        #[cfg(target_os = "macos")]
+        prepare_macos_engine_app(dest_dir, version).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(archive_path);
         write_metadata(dest_dir, version).map_err(|e| e.to_string())?;
     } else {
@@ -703,6 +705,7 @@ pub fn download_and_extract_with_progress(
     dest_dir: &Path,
     version: &str,
     progress: Arc<Mutex<DownloadProgress>>,
+    expected_digest: Option<&str>,
 ) {
     let client =
         match reqwest_client::apply_bundled_tls_blocking(reqwest::blocking::Client::builder())
@@ -740,22 +743,19 @@ pub fn download_and_extract_with_progress(
             .unwrap_or(&format!("pulsar-{}.zip", version))
             .to_string();
         let archive_path = dest_dir.parent().unwrap_or(dest_dir).join(&archive_name);
-        let r = download_asset_with_progress(&client, url, &archive_path, &progress);
+        let r = download_verified(&client, url, &archive_path, &progress, expected_digest);
         if r.is_ok() {
             {
                 let mut p = progress.lock();
                 p.speed_bps = 0;
             }
-            if let Err(e) = extract_zip(&archive_path, dest_dir) {
+            if let Err(e) = extract_zip(&archive_path, dest_dir)
+                .and_then(|()| finish_archive(dest_dir, true))
+            {
                 let mut p = progress.lock();
                 p.error = Some(e);
                 p.done = true;
                 return;
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                flatten_archive_root(dest_dir);
-                place_engine_binary_at_root(dest_dir);
             }
             let _ = std::fs::remove_file(&archive_path);
         }
@@ -768,13 +768,15 @@ pub fn download_and_extract_with_progress(
             .unwrap_or(&format!("pulsar-{}.tar.gz", version))
             .to_string();
         let archive_path = dest_dir.parent().unwrap_or(dest_dir).join(&archive_name);
-        let r = download_asset_with_progress(&client, url, &archive_path, &progress);
+        let r = download_verified(&client, url, &archive_path, &progress, expected_digest);
         if r.is_ok() {
             {
                 let mut p = progress.lock();
                 p.speed_bps = 0;
             }
-            if let Err(e) = extract_tar_gz(&archive_path, dest_dir) {
+            if let Err(e) = extract_tar_gz(&archive_path, dest_dir)
+                .and_then(|()| finish_archive(dest_dir, false))
+            {
                 let mut p = progress.lock();
                 p.error = Some(e);
                 p.done = true;
@@ -791,7 +793,7 @@ pub fn download_and_extract_with_progress(
         } else {
             "pulsar"
         };
-        download_asset_with_progress(&client, url, &dest_dir.join(binary_name), &progress)
+        download_verified(&client, url, &dest_dir.join(binary_name), &progress, expected_digest)
     };
 
     match write_result {
@@ -812,6 +814,55 @@ pub fn download_and_extract_with_progress(
             let mut p = progress.lock();
             p.error = Some(e);
             p.done = true;
+        }
+    }
+}
+
+/// [`download_asset_with_progress`], then the release's published digest.
+fn download_verified(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    dest: &Path,
+    progress: &Arc<Mutex<DownloadProgress>>,
+    expected_digest: Option<&str>,
+) -> Result<(), String> {
+    download_asset_with_progress(client, url, dest, progress)?;
+    let Some(digest) = expected_digest else {
+        tracing::warn!("No digest published for {url}; skipping integrity check");
+        return Ok(());
+    };
+    verify_archive_digest(dest, digest).inspect_err(|_| {
+        let _ = std::fs::remove_file(dest);
+    })
+}
+
+/// After an archive is extracted: an engine package is checked against its manifest and keeps its
+/// own file names; an older zip gets its engine binary at the root under the canonical name. A
+/// package that fails its check is removed, so it is never listed as installed.
+fn finish_archive(dest: &Path, is_zip: bool) -> Result<(), String> {
+    let hoist = is_zip && cfg!(not(target_os = "macos"));
+    if hoist {
+        flatten_archive_root(dest);
+    }
+    match super::engine_package::verify(dest) {
+        Ok(true) => {
+            // Left by an older install of this version, and preferred at launch.
+            let _ = std::fs::remove_file(dest.join(if cfg!(windows) {
+                "pulsar.exe"
+            } else {
+                "pulsar"
+            }));
+            Ok(())
+        }
+        Ok(false) => {
+            if hoist {
+                place_engine_binary_at_root(dest);
+            }
+            Ok(())
+        }
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(dest);
+            Err(error)
         }
     }
 }
@@ -1363,6 +1414,7 @@ pub fn compile_engine_src_with_progress(
     let mut child = match std::process::Command::new("cargo")
         .arg("build")
         .arg("--release")
+        .args(src_build_args(src))
         .arg("--message-format=json-render-diagnostics")
         .current_dir(src)
         .stdin(S::null())
@@ -1414,6 +1466,10 @@ pub fn compile_engine_src_with_progress(
     }
     drop(p);
 
+    if loads_shared_libraries(src) {
+        copy_std_library(src)?;
+    }
+
     for candidate in src_binary_candidates(src) {
         if candidate.exists() {
             tracing::info!("Built engine binary: {:?}", candidate);
@@ -1421,6 +1477,62 @@ pub fn compile_engine_src_with_progress(
         }
     }
     Err("cargo build succeeded but produced binary could not be found".to_string())
+}
+
+/// Whether the checkout's editor loads implementation libraries beside it (older ones are a single
+/// executable that a plain `cargo build --release` produces).
+fn loads_shared_libraries(src: &Path) -> bool {
+    src.join("crates/external/pulsar-profiling/crates/profiling_impl/Cargo.toml")
+        .is_file()
+}
+
+/// What to build besides `--release`. The implementation libraries are loaded at run time and
+/// nothing depends on them, so they are named, in the same invocation as the editor; every plugin
+/// is linked into the executable (Pulsar-Native's `scripts/package-release.sh`).
+fn src_build_args(src: &Path) -> &'static [&'static str] {
+    if loads_shared_libraries(src) {
+        &[
+            "-p",
+            "pulsar_engine",
+            "-p",
+            "profiling_impl",
+            "-p",
+            "scenedb_impl",
+            "-p",
+            "pulsar_workspace_hack",
+            "--features",
+            "pulsar_engine/link-plugins,scenedb_impl/gpu",
+        ]
+    } else {
+        &[]
+    }
+}
+
+/// The editor links Rust's `std` dynamically: put the checkout's toolchain copy beside it.
+fn copy_std_library(src: &Path) -> Result<(), String> {
+    let output = std::process::Command::new("rustc")
+        .args(["--print", "target-libdir"])
+        .current_dir(src)
+        .output()
+        .map_err(|e| format!("Failed to run rustc: {e}"))?;
+    let libdir = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let prefix = format!("{}std-", std::env::consts::DLL_PREFIX);
+    let release = src.join("target").join("release");
+    let mut copied = false;
+    for entry in std::fs::read_dir(&libdir)
+        .map_err(|e| format!("Cannot read {}: {e}", libdir.display()))?
+        .filter_map(Result::ok)
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&prefix) && name.ends_with(std::env::consts::DLL_SUFFIX) {
+            std::fs::copy(entry.path(), release.join(&name))
+                .map_err(|e| format!("Cannot copy {name}: {e}"))?;
+            copied = true;
+        }
+    }
+    copied
+        .then_some(())
+        .ok_or_else(|| format!("No std library in {}", libdir.display()))
 }
 
 /// Read cargo's `--message-format=json` stream from stdout and fold the exact
