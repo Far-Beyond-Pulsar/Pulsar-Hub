@@ -321,117 +321,53 @@ fn render_installed_grid(
         )
 }
 
+/// Channel and refresh controls above the release list, for the Install Engine
+/// modal and the setup flow.
 pub(crate) fn render_install_panel(
     screen: &mut EntryScreen,
     cx: &mut Context<EntryScreen>,
-    embedded: bool,
 ) -> impl IntoElement {
-    let theme = cx.theme();
-
     v_flex()
         .size_full()
-        .when(!embedded, |this| this.p_6())
-        .gap_4()
+        .gap_3()
         .child(
             h_flex()
                 .w_full()
+                .flex_shrink_0()
+                .gap_1()
                 .items_center()
-                .justify_between()
+                .justify_end()
+                .children(screen.channel_menu.clone().map(|menu| {
+                    ui::popover::Popover::<crate::screen::views::channel_menu::ChannelMenuView>::new(
+                        "install-channels-popover",
+                    )
+                    .anchor(Corner::TopRight)
+                    .trigger(
+                        Button::new("btn-channels")
+                            .label("Channels")
+                            .icon(IconName::Settings)
+                            .compact()
+                            .ghost()
+                            .tooltip("Select release channels"),
+                    )
+                    .content(move |_, _| menu.clone())
+                }))
                 .child(
-                    h_flex()
-                        .gap_3()
-                        .items_center()
-                        .when(!embedded, |this| {
-                            this.child(
-                                Button::new("btn-back")
-                                    .icon(IconName::ArrowLeft)
-                                    .compact()
-                                    .ghost()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.ui.show_install_modal = false;
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .when(!embedded, |this| {
-                            this.child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(theme.foreground)
-                                    .child("Install Engine"),
-                            )
-                        }),
-                )
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .items_center()
-                        .child(
-                            screen
-                                .channel_menu
-                                .as_ref()
-                                .cloned()
-                                .map(|menu| {
-                                    ui::popover::Popover::<
-                                        crate::screen::views::channel_menu::ChannelMenuView,
-                                    >::new(
-                                        "install-channels-popover"
-                                    )
-                                    .anchor(Corner::TopRight)
-                                    .trigger(
-                                        Button::new("btn-channels")
-                                            .label("Channels")
-                                            .icon(IconName::Settings)
-                                            .compact()
-                                            .ghost()
-                                            .tooltip("Select release channels"),
-                                    )
-                                    .content(move |_, _| menu.clone())
-                                    .into_any_element()
-                                })
-                                .unwrap_or_else(|| div().into_any_element()),
-                        )
-                        .when(!embedded, |this| {
-                            this.child(
-                                Button::new("btn-debug-install-all")
-                                    .label("Debug: install all")
-                                    .icon(IconName::Package)
-                                    .compact()
-                                    .ghost()
-                                    .tooltip("Install every available engine version (debug)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.install_all_versions(cx);
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new("btn-refresh-releases")
-                                .label("Refresh")
-                                .icon(IconName::Refresh)
-                                .compact()
-                                .ghost()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.refresh_versions(cx);
-                                })),
-                        ),
+                    Button::new("btn-refresh-releases")
+                        .label("Refresh")
+                        .icon(IconName::Refresh)
+                        .compact()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.refresh_versions(cx);
+                        })),
                 ),
         )
-        .when(!embedded, |this| {
-            this.child(div().w_full().h(px(1.0)).bg(theme.border))
-        })
         .child(
-            v_flex()
-                .id("install-releases-list")
+            div()
                 .w_full()
                 .flex_1()
-                .px_1()
-                .child(
-                    screen
-                        .release_list
-                        .as_ref()
-                        .map(|list| list.clone().into_any_element())
-                        .unwrap_or_else(|| div().into_any_element()),
-                ),
+                .min_h_0()
+                .child(screen.release_list.clone()),
         )
 }

@@ -424,7 +424,6 @@ pub struct AppState {
     /// Per-project disk usage for the Storage page.
     pub storage: StorageState,
     pub download_manager_view: Entity<crate::screen::views::download_manager::DownloadManagerView>,
-    pub release_details_view: Entity<crate::screen::views::release_details::ReleaseDetailsView>,
     /// Local engine source checkout used for the special `src` engine version.
     pub src_engine_path: Option<PathBuf>,
     /// Config file path that persists `src_engine_path`.
@@ -556,8 +555,6 @@ impl AppState {
                 loading: false,
                 rows: Vec::new(),
             },
-            release_details_view: cx
-                .new(|cx| crate::screen::views::release_details::ReleaseDetailsView::new(cx)),
             src_engine_path,
             src_engine_config_path,
         }

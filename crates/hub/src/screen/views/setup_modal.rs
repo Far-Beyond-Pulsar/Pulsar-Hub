@@ -54,7 +54,7 @@ pub fn render_setup_modal(
             .flex_1()
             .min_h_0()
             .child(crate::screen::views::versions::render_install_panel(
-                screen, cx, true,
+                screen, cx,
             ))
             .into_any_element(),
         SetupPage::Plugins => div()

@@ -181,15 +181,19 @@ pub fn render_layout(
             view == EntryScreenView::Versions && screen.state.ui.show_install_modal,
             |this| {
                 let theme = cx.theme();
+                // Theme surfaces may be translucent; the page must not show
+                // through the modal.
+                let surface = theme.popover.alpha(1.);
                 this.child(
                     v_flex()
                         .id("install-engine-modal-backdrop")
+                        .occlude()
                         .absolute()
                         .inset_0()
                         .items_center()
                         .justify_center()
                         .p_6()
-                        .bg(theme.background.opacity(0.28))
+                        .bg(gpui::black().opacity(0.6))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -202,13 +206,13 @@ pub fn render_layout(
                                 .id("install-engine-modal")
                                 .w(px(760.))
                                 .max_w_full()
-                                .h(px(620.))
+                                .h(px(680.))
                                 .max_h_full()
                                 .overflow_hidden()
                                 .rounded_xl()
                                 .border_1()
                                 .border_color(theme.border)
-                                .bg(theme.popover.opacity(0.94))
+                                .bg(surface)
                                 .shadow_xl()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .motion("install-engine-modal-motion")
@@ -253,7 +257,7 @@ pub fn render_layout(
                                 )
                                 .child(div().flex_1().min_h_0().p_4().child(
                                     crate::screen::views::versions::render_install_panel(
-                                        screen, cx, true,
+                                        screen, cx,
                                     ),
                                 )),
                         ),

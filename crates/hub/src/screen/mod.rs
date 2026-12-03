@@ -102,10 +102,8 @@ fn mark_template_cache_busy(
 pub struct EntryScreen {
     pub state: AppState,
     pub inputs: InputEntities,
-    /// Component list view for the engine release list (infinite scroll).
-    pub(crate) release_list: Option<
-        gpui::Entity<ui::list::List<crate::screen::views::release_list::ReleaseListDelegate>>,
-    >,
+    /// The engine releases offered for install.
+    pub(crate) release_list: gpui::Entity<crate::screen::views::release_list::ReleaseListView>,
     /// The plugin registry's list and the theme registry's: one component,
     /// virtualized, searchable (`component::registry_list`).
     pub(crate) plugin_list: gpui::Entity<
@@ -124,11 +122,9 @@ impl EntryScreen {
         let mut state = AppState::new(window, cx);
         let inputs = InputEntities::new(window, cx);
         let self_entity = cx.entity().clone();
-        let release_delegate_weak = self_entity.downgrade();
+        let downloads = state.download_manager_view.clone();
         let release_list = cx.new(|cx| {
-            let delegate =
-                crate::screen::views::release_list::ReleaseListDelegate::new(release_delegate_weak);
-            ui::list::List::new(delegate, window, cx).no_query()
+            crate::screen::views::release_list::ReleaseListView::new(&self_entity, downloads, cx)
         });
         let registry_list = |kind, window: &mut Window, cx: &mut Context<Self>| {
             let screen = self_entity.downgrade();
@@ -193,7 +189,7 @@ impl EntryScreen {
         let mut this = Self {
             state,
             inputs,
-            release_list: Some(release_list),
+            release_list,
             plugin_list,
             theme_list,
             channel_menu,
@@ -2389,6 +2385,7 @@ impl EntryScreen {
                                 src.page = 1;
                                 src.has_more = has_more;
                                 src.loading = false;
+                                src.error = None;
                             }
                             Err(e) => {
                                 src.error = Some(e);
@@ -2471,6 +2468,7 @@ impl EntryScreen {
                                 src.page = page;
                                 src.has_more = has_more;
                                 src.loading = false;
+                                src.error = None;
                             }
                             Err(e) => {
                                 src.error = Some(e);
@@ -2565,6 +2563,7 @@ impl EntryScreen {
                                     src.page = 1;
                                     src.has_more = has_more;
                                     src.loading = false;
+                                    src.error = None;
                                 }
                                 Err(e) => {
                                     src.error = Some(e);
@@ -2729,17 +2728,6 @@ impl EntryScreen {
     pub(crate) fn close_release_notes_modal(&mut self, cx: &mut Context<Self>) {
         self.state.ui.release_notes_modal = None;
         cx.notify();
-    }
-
-    /// Debug helper: install every available release that has a platform asset.
-    pub(crate) fn install_all_versions(&mut self, cx: &mut Context<Self>) {
-        use crate::service::installer_service as svc;
-        let releases = self.state.versions.available_releases.clone();
-        for release in &releases {
-            if svc::find_platform_asset(release).is_some() {
-                self.install_release_by_tag(release.tag_name.clone(), cx);
-            }
-        }
     }
 
     /// Start downloading + extracting the given release, driven by the tag name.
