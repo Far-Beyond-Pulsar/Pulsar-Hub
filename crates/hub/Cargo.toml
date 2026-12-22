@@ -57,6 +57,9 @@ zip = "2.2"
 sha2 = "0.10"
 hex = "0.4"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 runas = "1.2"
 # Keep this aligned with wgpu-hal's `windows` requirement so cargo unifies a
