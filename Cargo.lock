@@ -5684,6 +5684,7 @@ dependencies = [
  "gpui-ce",
  "hex",
  "image",
+ "libc",
  "open",
  "parking_lot",
  "pulsar_auth",

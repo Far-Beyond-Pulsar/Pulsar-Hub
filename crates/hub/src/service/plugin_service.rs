@@ -279,7 +279,8 @@ impl PluginService {
         let binary_url = pick_plugin_asset(
             &assets,
             std::env::consts::OS,
-            std::env::consts::ARCH,
+            // As the engine that will load it: see `native_arch`.
+            &crate::service::installer_service::native_arch(),
             native_plugin_ext(),
         );
         Ok(Some((tag, binary_url)))

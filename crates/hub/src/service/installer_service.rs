@@ -1847,8 +1847,9 @@ fn percent_encode(input: &str) -> String {
 /// On Windows this queries the *native* system architecture rather than the
 /// Hub's compiled architecture, so that an x64 Hub running under emulation on
 /// ARM64 Windows still selects ARM64 engine builds (which otherwise fail to
-/// launch with `ERROR_EXE_MACHINE_TYPE_MISMATCH`).
-fn native_arch() -> String {
+/// launch with `ERROR_EXE_MACHINE_TYPE_MISMATCH`). On macOS an x86_64 Hub
+/// running under Rosetta on Apple Silicon likewise selects the arm64 builds.
+pub(crate) fn native_arch() -> String {
     #[cfg(windows)]
     {
         use windows::Win32::System::SystemInformation::{
@@ -1872,8 +1873,63 @@ fn native_arch() -> String {
     }
     #[cfg(not(windows))]
     {
-        std::env::consts::ARCH.to_string()
+        hardware_arch(std::env::consts::ARCH, proc_translated()).to_string()
     }
+}
+
+/// The hardware's architecture, given the one this process was built for and
+/// macOS's `sysctl.proc_translated`: 1 under Rosetta, 0 when native, `None`
+/// where the system has no such key.
+#[cfg(any(not(windows), test))]
+pub(crate) fn hardware_arch(compiled: &str, proc_translated: Option<i32>) -> &str {
+    if compiled == "x86_64" && proc_translated == Some(1) {
+        "aarch64"
+    } else {
+        compiled
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn proc_translated() -> Option<i32> {
+    let mut value: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is nul terminated, `value` and `size` describe one
+    // writable `c_int`, and nothing is written back to the system.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"sysctl.proc_translated".as_ptr(),
+            (&mut value as *mut libc::c_int).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (result == 0).then_some(value)
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn proc_translated() -> Option<i32> {
+    None
+}
+
+/// The platform release assets are looked for, as shown to the user.
+pub fn platform_label() -> String {
+    let (os, arch, _) = platform_info();
+    label_of(&os, &arch)
+}
+
+fn label_of(os: &str, arch: &str) -> String {
+    let os = match os {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        "linux" => "Linux",
+        other => other,
+    };
+    let arch = match arch {
+        "aarch64" => "arm64",
+        other => other,
+    };
+    format!("{os} {arch}")
 }
 
 fn dir_size(path: &Path) -> u64 {
@@ -1893,6 +1949,27 @@ fn canonical_or_same(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod install_layout_tests {
     use super::*;
+
+    #[test]
+    fn native_arm64_and_x86_64_keep_their_compiled_architecture() {
+        assert_eq!(hardware_arch("aarch64", Some(0)), "aarch64");
+        assert_eq!(hardware_arch("x86_64", Some(0)), "x86_64");
+        // Systems without the key (Linux, older macOS).
+        assert_eq!(hardware_arch("aarch64", None), "aarch64");
+        assert_eq!(hardware_arch("x86_64", None), "x86_64");
+    }
+
+    #[test]
+    fn a_translated_x86_64_process_is_on_arm64_hardware() {
+        assert_eq!(hardware_arch("x86_64", Some(1)), "aarch64");
+    }
+
+    #[test]
+    fn the_platform_is_named_as_release_assets_name_it() {
+        assert_eq!(label_of("macos", "aarch64"), "macOS arm64");
+        assert_eq!(label_of("windows", "x86_64"), "Windows x86_64");
+        assert_eq!(label_of("linux", "aarch64"), "Linux arm64");
+    }
 
     #[test]
     fn version_identifier_is_safe_for_application_names() {

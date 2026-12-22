@@ -79,6 +79,11 @@ fn install_status(
     }
 }
 
+/// What a release with nothing to install says: the platform that was looked for.
+fn no_binary_text(platform: &str) -> String {
+    format!("No engine download for {platform}")
+}
+
 /// A tag or recorded version without its leading `v`: installs made by the Hub
 /// record the tag, folders found on disk may not carry the prefix.
 fn bare_version(version: &str) -> &str {
@@ -315,6 +320,9 @@ impl ReleaseListView {
                 if let Some(size) = row.size {
                     parts.push(format_bytes(size));
                 }
+                if row.status == InstallStatus::NoBinary {
+                    parts.push(no_binary_text(&installer_service::platform_label()));
+                }
                 parts.join(" · ")
             }
         };
@@ -417,7 +425,7 @@ impl ReleaseListView {
                 .label("No binary")
                 .ghost()
                 .disabled(true)
-                .tooltip("This release has no engine download for this device"),
+                .tooltip(no_binary_text(&installer_service::platform_label())),
             InstallStatus::Downloading { done, total, .. } => {
                 let label = if *total == 0 {
                     "Starting…".to_string()
