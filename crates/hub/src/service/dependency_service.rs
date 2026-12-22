@@ -235,11 +235,13 @@ impl DependencyService {
                     .into(),
             );
         }
-        let triple = rustup_triple(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
+        // The hardware's, as for engine downloads: games are built for it even
+        // when the Hub itself is translated or emulated.
+        let arch = crate::service::installer_service::native_arch();
+        let triple = rustup_triple(std::env::consts::OS, &arch).ok_or_else(|| {
             format!(
-                "There is no rustup installer for {} {}. See https://rustup.rs",
+                "There is no rustup installer for {} {arch}. See https://rustup.rs",
                 std::env::consts::OS,
-                std::env::consts::ARCH
             )
         })?;
         let exe = if cfg!(windows) { ".exe" } else { "" };
@@ -729,6 +731,20 @@ mod tests {
         assert_eq!(rustup_triple("macos", "aarch64"), Some("aarch64-apple-darwin"));
         assert_eq!(rustup_triple("linux", "aarch64"), Some("aarch64-unknown-linux-gnu"));
         assert_eq!(rustup_triple("freebsd", "x86_64"), None);
+    }
+
+    #[test]
+    fn each_platform_gets_the_installer_for_its_hardware() {
+        use crate::service::installer_service::hardware_arch;
+        let chosen = |os, compiled, translated| {
+            rustup_triple(os, hardware_arch(compiled, translated))
+        };
+        assert_eq!(chosen("macos", "aarch64", Some(0)), Some("aarch64-apple-darwin"));
+        assert_eq!(chosen("macos", "x86_64", Some(0)), Some("x86_64-apple-darwin"));
+        // An x86_64 Hub under Rosetta.
+        assert_eq!(chosen("macos", "x86_64", Some(1)), Some("aarch64-apple-darwin"));
+        assert_eq!(chosen("linux", "x86_64", None), Some("x86_64-unknown-linux-gnu"));
+        assert_eq!(chosen("linux", "aarch64", None), Some("aarch64-unknown-linux-gnu"));
     }
 
     #[test]

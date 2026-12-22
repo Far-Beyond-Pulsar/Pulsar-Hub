@@ -1881,7 +1881,7 @@ pub(crate) fn native_arch() -> String {
 /// macOS's `sysctl.proc_translated`: 1 under Rosetta, 0 when native, `None`
 /// where the system has no such key.
 #[cfg(any(not(windows), test))]
-fn hardware_arch(compiled: &str, proc_translated: Option<i32>) -> &str {
+pub(crate) fn hardware_arch(compiled: &str, proc_translated: Option<i32>) -> &str {
     if compiled == "x86_64" && proc_translated == Some(1) {
         "aarch64"
     } else {
