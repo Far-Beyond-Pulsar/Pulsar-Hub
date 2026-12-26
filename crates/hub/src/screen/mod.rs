@@ -197,6 +197,7 @@ impl EntryScreen {
         this.state.git_auto_fetch_task = Some(Self::start_git_auto_fetch_task(cx));
         this.load_thumbnails(cx);
         this.load_home_feed(cx);
+        this.measure_engine_sizes(cx);
         this
     }
 
@@ -1105,6 +1106,63 @@ impl EntryScreen {
         )
     }
 
+    /// Scan the installed engines again, then measure them in the background.
+    pub(crate) fn reload_installed_versions(&mut self, cx: &mut Context<Self>) {
+        let mut installed = self.installed_versions();
+        // Keep the last known size on screen while it is measured again.
+        for engine in installed.iter_mut().filter(|v| v.disk_size_bytes.is_none()) {
+            engine.disk_size_bytes = self
+                .state
+                .versions
+                .installed
+                .iter()
+                .find(|old| old.metadata.install_path == engine.metadata.install_path)
+                .and_then(|old| old.disk_size_bytes);
+        }
+        self.state.versions.installed = installed;
+        self.measure_engine_sizes(cx);
+    }
+
+    /// Fill in each installed engine's size, one folder at a time, off the UI
+    /// thread. Replaces a measurement already running.
+    fn measure_engine_sizes(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<PathBuf> = self
+            .state
+            .versions
+            .installed
+            .iter()
+            .filter(|v| v.metadata.version != "src")
+            .map(|v| v.metadata.install_path.clone())
+            .collect();
+        let cancel = CancelOnDrop::default();
+        self.state.engine_size_task = Some(cx.spawn(async move |this, cx| {
+            for path in paths {
+                let flag = cancel.0.clone();
+                let measured_path = path.clone();
+                let size = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::service::installer_service::measure_install_size(
+                            &measured_path,
+                            &flag,
+                        )
+                    })
+                    .await;
+                let updated = this.update(cx, |screen, cx| {
+                    for engine in &mut screen.state.versions.installed {
+                        if engine.metadata.install_path == path {
+                            engine.disk_size_bytes = size;
+                        }
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
     /// Prompt the user for a local engine source checkout and register it as
     /// the special "src" engine version.
     pub(crate) fn prompt_add_src(&mut self, cx: &mut Context<Self>) {
@@ -1117,7 +1175,7 @@ impl EntryScreen {
                     entity.update(cx, |this, cx| {
                         this.state.src_engine_path = Some(PathBuf::from(&path_string));
                         let _ = std::fs::write(&config_path, path_string.as_bytes());
-                        this.state.versions.installed = this.installed_versions();
+                        this.reload_installed_versions(cx);
                         cx.notify();
                     });
                 });
@@ -1219,6 +1277,7 @@ impl EntryScreen {
             if let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await {
                 let parent = folder.path().to_path_buf();
                 let is_src = version.eq_ignore_ascii_case("src");
+                let _ = entity.update(cx, |this, _| this.state.engine_size_task = None);
                 let result: Result<PathBuf, String> = cx
                     .background_executor()
                     .spawn(async move {
@@ -1255,10 +1314,11 @@ impl EntryScreen {
                                         tracing::error!("Failed to update src engine path: {error}");
                                     }
                                 }
-                                this.state.versions.installed = this.installed_versions();
                             }
                             Err(error) => tracing::error!("Failed to move engine install: {error}"),
                         }
+                        // On failure too: moving stopped the size measurement.
+                        this.reload_installed_versions(cx);
                         cx.notify();
                     });
                 });
@@ -2334,7 +2394,7 @@ impl EntryScreen {
     }
 
     pub(crate) fn refresh_versions(&mut self, cx: &mut Context<Self>) {
-        self.state.versions.installed = self.installed_versions();
+        self.reload_installed_versions(cx);
         self.state.versions.fetching = true;
         self.state.versions.loading_more = false;
         for src in &mut self.state.versions.channel_sources {
@@ -2905,7 +2965,7 @@ impl EntryScreen {
                             crate::service::installer_service::VersionInstallState::Complete {
                                 version: tag.clone(),
                             };
-                        this.state.versions.installed = this.installed_versions();
+                        this.reload_installed_versions(cx);
                         if this.state.ui.setup_flow.as_ref().is_some_and(|flow| {
                             flow.page == crate::core::types::SetupPage::Engine
                         }) {
@@ -2956,7 +3016,7 @@ impl EntryScreen {
                                         crate::service::installer_service::VersionInstallState::Complete {
                                             version: tag,
                                         };
-                                    this.state.versions.installed = this.installed_versions();
+                                    this.reload_installed_versions(cx);
                                 }
                                 Err(e) => {
                                     this.state.versions.install_state =
@@ -2980,13 +3040,14 @@ impl EntryScreen {
             // The "src" entry is a configured path, not a directory to delete.
             self.state.src_engine_path = None;
             let _ = std::fs::remove_file(&self.state.src_engine_config_path);
-            self.state.versions.installed = self.installed_versions();
+            self.reload_installed_versions(cx);
             cx.notify();
             return;
         }
         let installed = &self.state.versions.installed;
         if let Some(ver) = installed.iter().find(|v| v.metadata.version == version) {
             let path = ver.metadata.install_path.clone();
+            self.state.engine_size_task = None;
             cx.spawn(async move |entity, cx| {
                 cx.background_executor()
                     .spawn(async move {
@@ -2995,7 +3056,7 @@ impl EntryScreen {
                     .await;
                 let _ = cx.update(|cx| {
                     entity.update(cx, |this, cx| {
-                        this.state.versions.installed = this.installed_versions();
+                        this.reload_installed_versions(cx);
                         cx.notify();
                     });
                 });
@@ -3034,6 +3095,17 @@ impl EventEmitter<ProjectSelected> for EntryScreen {}
 impl EventEmitter<GitManagerRequested> for EntryScreen {}
 impl EventEmitter<SettingsRequested> for EntryScreen {}
 impl EventEmitter<FabSearchRequested> for EntryScreen {}
+
+/// Sets its flag when dropped, so background work stops with the task that
+/// started it.
+#[derive(Default)]
+struct CancelOnDrop(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 #[cfg(target_os = "windows")]
 fn native_plugin_ext() -> &'static str {
