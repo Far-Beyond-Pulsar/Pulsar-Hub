@@ -9579,7 +9579,7 @@ dependencies = [
 [[package]]
 name = "wgpui-motion"
 version = "0.1.0"
-source = "git+https://github.com/Far-Beyond-Pulsar/WGPUI-Motion?rev=7e8a5dadd0247d7dbea5ccdd5f5846afbcc86b8a#7e8a5dadd0247d7dbea5ccdd5f5846afbcc86b8a"
+source = "git+https://github.com/Far-Beyond-Pulsar/WGPUI-Motion?rev=d0603cc2bc08d6b1fff1821203ae4d4d0bc598cc#d0603cc2bc08d6b1fff1821203ae4d4d0bc598cc"
 dependencies = [
  "gpui-ce",
  "log",
