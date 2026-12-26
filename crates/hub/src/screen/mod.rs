@@ -3168,34 +3168,104 @@ impl EntryScreen {
         }
     }
 
-    pub(crate) fn remove_version(&mut self, version: &str, cx: &mut Context<Self>) {
-        if version.eq_ignore_ascii_case("src") {
+    /// Ask before removing an engine; `confirm_remove_version` does the work.
+    pub(crate) fn request_remove_version(&mut self, version: &str, cx: &mut Context<Self>) {
+        let Some(engine) = self
+            .state
+            .versions
+            .installed
+            .iter()
+            .find(|v| v.metadata.version == version)
+        else {
+            return;
+        };
+        let path = engine.metadata.install_path.clone();
+        let projects = self
+            .state
+            .recent_projects
+            .projects
+            .iter()
+            .filter(|project| {
+                self.required_engine_for_project(Path::new(&project.path))
+                    .and_then(|required| self.installed_engine_dir_satisfying(&required))
+                    .is_some_and(|dir| dir == path)
+            })
+            .map(|project| project.name.clone())
+            .collect();
+        self.state.ui.pending_engine_removal = Some(PendingEngineRemoval {
+            version: version.to_string(),
+            size_bytes: engine.disk_size_bytes,
+            path,
+            projects,
+            removing: false,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_remove_version(&mut self, cx: &mut Context<Self>) {
+        // A removal in progress cannot be called off, so keep the dialog up.
+        if self
+            .state
+            .ui
+            .pending_engine_removal
+            .as_ref()
+            .is_some_and(|pending| !pending.removing)
+        {
+            self.state.ui.pending_engine_removal = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn confirm_remove_version(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.state.ui.pending_engine_removal.as_mut() else {
+            return;
+        };
+        if pending.removing {
+            return;
+        }
+        if pending.version.eq_ignore_ascii_case("src") {
             // The "src" entry is a configured path, not a directory to delete.
-            self.state.src_engine_path = None;
-            let _ = std::fs::remove_file(&self.state.src_engine_config_path);
-            self.reload_installed_versions(cx);
+            match std::fs::remove_file(&self.state.src_engine_config_path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    pending.error = Some(format!("Could not forget the source folder: {e}"));
+                }
+                _ => {
+                    self.state.src_engine_path = None;
+                    self.state.ui.pending_engine_removal = None;
+                    self.reload_installed_versions(cx);
+                }
+            }
             cx.notify();
             return;
         }
-        let installed = &self.state.versions.installed;
-        if let Some(ver) = installed.iter().find(|v| v.metadata.version == version) {
-            let path = ver.metadata.install_path.clone();
-            self.state.engine_size_task = None;
-            cx.spawn(async move |entity, cx| {
-                cx.background_executor()
-                    .spawn(async move {
-                        let _ = crate::service::installer_service::remove_version(&path);
-                    })
-                    .await;
-                let _ = cx.update(|cx| {
-                    entity.update(cx, |this, cx| {
-                        this.reload_installed_versions(cx);
-                        cx.notify();
-                    });
+        pending.removing = true;
+        pending.error = None;
+        let path = pending.path.clone();
+        self.state.engine_size_task = None;
+        cx.notify();
+        cx.spawn(async move |entity, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::service::installer_service::remove_version(&path) })
+                .await;
+            let _ = cx.update(|cx| {
+                entity.update(cx, |this, cx| {
+                    match result {
+                        Ok(()) => this.state.ui.pending_engine_removal = None,
+                        Err(error) => {
+                            if let Some(pending) = this.state.ui.pending_engine_removal.as_mut() {
+                                pending.removing = false;
+                                pending.error = Some(error);
+                            }
+                        }
+                    }
+                    this.reload_installed_versions(cx);
+                    cx.notify();
                 });
-            })
-            .detach();
-        }
+            });
+        })
+        .detach();
     }
 }
 

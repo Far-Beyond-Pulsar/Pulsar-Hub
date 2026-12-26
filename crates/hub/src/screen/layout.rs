@@ -177,6 +177,11 @@ pub fn render_layout(
         .when(screen.state.ui.show_clone_git_modal, |this| {
             this.child(crate::screen::views::render_clone_git_modal(screen, cx))
         })
+        .when(screen.state.ui.pending_engine_removal.is_some(), |this| {
+            this.child(
+                crate::screen::views::confirm_modals::render_remove_engine_modal(screen, cx),
+            )
+        })
         .when(screen.state.ui.pending_cloud_delete.is_some(), |this| {
             this.child(
                 crate::screen::views::confirm_modals::render_delete_cloud_project_modal(screen, cx),

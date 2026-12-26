@@ -224,7 +224,7 @@ fn render_installed_grid(
                                                 .ghost()
                                                 .tooltip("Remove engine")
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.remove_version(&v, cx);
+                                                    this.request_remove_version(&v, cx);
                                                 }))
                                         })
                                 )
