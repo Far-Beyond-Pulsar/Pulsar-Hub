@@ -207,13 +207,32 @@ impl EntryScreen {
     fn load_home_feed(&mut self, cx: &mut Context<EntryScreen>) {
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
-            let slides = smol::unblock(crate::service::home_feed::load_home_feed_blocking).await;
+            use crate::service::home_feed;
+            let feed = smol::unblock(home_feed::load_home_feed_blocking).await;
             let _ = weak.update(cx, |screen, cx| {
-                screen.state.home_slides = slides;
+                screen.state.home_slides = feed.slides;
                 screen.state.home_slide_index = 0;
                 screen.state.home_feed_loading = false;
                 cx.notify();
             });
+            // The slides are up; fetch their covers side by side and show each
+            // one as it arrives.
+            for (index, url) in feed.image_urls.into_iter().enumerate() {
+                if url.is_empty() {
+                    continue;
+                }
+                let weak = weak.clone();
+                cx.spawn(async move |cx| {
+                    let image = smol::unblock(move || home_feed::load_cover_blocking(&url)).await;
+                    let _ = weak.update(cx, |screen, cx| {
+                        if let Some(slide) = screen.state.home_slides.get_mut(index) {
+                            slide.image = image;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
         })
         .detach();
     }
