@@ -14,8 +14,51 @@ pub fn render_templates(
     available_width: f32,
     cx: &mut Context<EntryScreen>,
 ) -> impl IntoElement {
-    let theme = cx.theme();
+    let theme = cx.theme().clone();
     let columns = screen.calculate_columns(px(available_width + 220.0 + 64.0));
+
+    let mut categories: Vec<String> = Vec::new();
+    for template in &screen.state.templates {
+        if !categories.contains(&template.category) {
+            categories.push(template.category.clone());
+        }
+    }
+    // A category that no longer exists falls back to showing everything.
+    let selected = screen
+        .state
+        .ui
+        .template_category
+        .clone()
+        .filter(|category| categories.contains(category));
+    let templates: Vec<Template> = screen
+        .state
+        .templates
+        .iter()
+        .filter(|template| {
+            selected
+                .as_ref()
+                .is_none_or(|category| &template.category == category)
+        })
+        .cloned()
+        .collect();
+    let chips: Vec<Button> = std::iter::once(None)
+        .chain(categories.into_iter().map(Some))
+        .map(|category| {
+            let label = category.clone().unwrap_or_else(|| "All".to_string());
+            let button = Button::new(SharedString::from(format!("template-filter-{}", label)))
+                .label(label)
+                .compact();
+            let button = if category == selected {
+                button.primary()
+            } else {
+                button.ghost()
+            };
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                this.state.ui.template_category = category.clone();
+                cx.notify();
+            }))
+        })
+        .collect();
 
     v_flex()
         .flex_1()
@@ -43,6 +86,15 @@ pub fn render_templates(
                         .text_color(theme.muted_foreground)
                         .child("Start your project from a template"),
                 ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .px_8()
+                .pb_4()
+                .gap_2()
+                .children(chips),
         )
         .when_some(screen.state.clone_progress.as_ref(), |this, _| {
             this.child(
@@ -84,10 +136,7 @@ pub fn render_templates(
                 .pb_6()
                 .child(
                     h_flex().flex_wrap().gap_6().children(
-                        screen
-                            .state
-                            .templates
-                            .clone()
+                        templates
                             .iter()
                             .map(|template| render_template_card(screen, template, columns, cx)),
                     ),

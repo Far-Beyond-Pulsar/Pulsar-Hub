@@ -1733,6 +1733,10 @@ impl EntryScreen {
             self.state.ui.show_cloud_intro_modal = true;
             self.state.ui.cloud_intro_page = 0;
         }
+        // The detail pane is always on screen, so start with a server in it.
+        if self.state.selected_cloud_server.is_none() && !self.state.cloud_servers.is_empty() {
+            self.select_cloud_server(0, cx);
+        }
         cx.notify();
     }
 
@@ -1771,6 +1775,7 @@ impl EntryScreen {
 
     pub(crate) fn select_cloud_server(&mut self, index: usize, cx: &mut Context<Self>) {
         self.state.selected_cloud_server = Some(index);
+        self.state.ui.show_create_project = false;
         self.state.cloud_error = None;
         self.test_cloud_server_connection(index, cx);
         cx.notify();

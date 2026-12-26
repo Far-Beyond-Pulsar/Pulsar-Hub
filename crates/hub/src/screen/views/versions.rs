@@ -6,7 +6,6 @@ use ui::{
     button::{Button, ButtonVariants as _},
     h_flex,
     scroll::ScrollbarAxis,
-    spinner::Spinner,
     v_flex,
 };
 
@@ -27,7 +26,7 @@ fn render_installed_grid(
     screen: &mut EntryScreen,
     cx: &mut Context<EntryScreen>,
 ) -> impl IntoElement {
-    let theme = cx.theme();
+    let theme = cx.theme().clone();
     let installed = screen.state.versions.installed.clone();
 
     v_flex()
@@ -95,35 +94,40 @@ fn render_installed_grid(
                         ),
                 ),
         )
-        .child(div().w_full().h(px(1.0)).bg(theme.border))
+        .child(section_title("Installed", &theme))
         .child(
-            v_flex()
-                .id("installed-versions-list")
+            // A scroll area takes all the height it is offered, so size it to
+            // the rows and cap it to leave room for the Available list.
+            div()
                 .w_full()
-                .flex_1()
-                .scrollable(ScrollbarAxis::Vertical)
-                .gap_3()
+                .flex_shrink_0()
+                .h(px((installed.len() as f32 * 72.0).clamp(48.0, 288.0)))
+                .child(
+                    v_flex()
+                        .id("installed-versions-list")
+                        .size_full()
+                        .scrollable(ScrollbarAxis::Vertical)
+                        .gap_2()
                 .when(installed.is_empty(), |this| {
                     this.child(
                         v_flex()
                             .w_full()
                             .items_center()
                             .justify_center()
-                            .py_12()
-                            .gap_3()
-                            .child(Spinner::new().color(theme.muted_foreground))
+                            .py_4()
+                            .gap_2()
                             .child(
                                 div()
                                     .text_sm()
                                     .text_color(theme.muted_foreground)
-                                    .child("Click \"Install\" to get started"),
+                                    .child("No engines installed yet. Pick one below."),
                             ),
                     )
                 })
                 .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap_3()
+                    v_flex()
+                        .w_full()
+                        .gap_2()
                         .children(installed.iter().enumerate().map(|(idx, ver)| {
                     let version = ver.metadata.version.clone();
                     let date = ver.metadata.install_date.clone();
@@ -137,97 +141,54 @@ fn render_installed_grid(
                     let menu_path = path.clone();
                     let menu_version = version.clone();
 
-                    v_flex()
-                        .id(format!("version-card-{}", idx))
-                        .w(px(280.))
-                        .p_4()
+                    h_flex()
+                        .id(format!("version-row-{}", idx))
+                        .w_full()
+                        .px_4()
+                        .py_3()
+                        .gap_4()
+                        .items_center()
                         .rounded_lg()
                         .border_1()
                         .border_color(theme.border)
                         .hover(|this| this.bg(theme.accent.opacity(0.05)))
-                        .gap_3()
                         .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    Icon::new(IconName::Package)
-                                        .size(px(18.))
-                                        .text_color(theme.foreground),
-                                )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(theme.foreground)
-                                        .child(format!("v{}", version)),
-                                ),
+                            div()
+                                .flex_shrink_0()
+                                .w(px(120.))
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(theme.foreground)
+                                .truncate()
+                                .child(format!("v{}", version)),
                         )
                         .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
                                 .child(
                                     div()
                                         .text_xs()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded_md()
-                                        .bg(theme.accent.opacity(0.12))
                                         .text_color(theme.foreground)
-                                        .child(size),
+                                        .child(if date.is_empty() {
+                                            size
+                                        } else {
+                                            format!("{} \u{00B7} {}", size, date)
+                                        }),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(if date.is_empty() {
-                                            "Unknown date".to_string()
-                                        } else {
-                                            date
-                                        }),
+                                        .truncate()
+                                        .child(path.display().to_string()),
                                 ),
                         )
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .child(path.display().to_string()),
-                        )
-                        .child(div().w_full().h(px(1.0)).bg(theme.border))
-                        .child(
                             h_flex()
-                                .w_full()
+                                .flex_shrink_0()
+                                .gap_1()
                                 .items_center()
-                                .justify_between()
-                                .child(
-                                    h_flex()
-                                        .gap_1()
-                                        .child({
-                                            let p = path.clone();
-                                            Button::new(format!("folder-{}", idx))
-                                                .icon(IconName::FolderOpen)
-                                                .compact()
-                                                .ghost()
-                                                .tooltip("Open folder")
-                                                .on_click(move |_, _, _| {
-                                                    installer_service::open_install_dir(&p);
-                                                })
-                                        })
-                                        .child({
-                                            let v = version.clone();
-                                            Button::new(format!("remove-{}", idx))
-                                                .icon(IconName::Trash)
-                                                .compact()
-                                                .ghost()
-                                                .tooltip("Remove engine")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.request_remove_version(&v, cx);
-                                                }))
-                                        })
-                                )
                                 .child({
                                     let (manage_path, manage_version) =
                                         (path.clone(), version.clone());
@@ -255,7 +216,40 @@ fn render_installed_grid(
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_release_notes(v.clone(), cx);
                                         }))
-                                }),
+                                })
+                                .child({
+                                    let launch_path = path.clone();
+                                    Button::new(format!("launch-{}", idx))
+                                        .label("Launch")
+                                        .icon(IconName::Play)
+                                        .primary()
+                                        .compact()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            launch_installed(this, launch_path.clone(), is_src, cx);
+                                        }))
+                                })
+                                .child({
+                                            let p = path.clone();
+                                            Button::new(format!("folder-{}", idx))
+                                                .icon(IconName::FolderOpen)
+                                                .compact()
+                                                .ghost()
+                                                .tooltip("Open folder")
+                                                .on_click(move |_, _, _| {
+                                                    installer_service::open_install_dir(&p);
+                                                })
+                                        })
+                                .child({
+                                            let v = version.clone();
+                                            Button::new(format!("remove-{}", idx))
+                                                .icon(IconName::Trash)
+                                                .compact()
+                                                .ghost()
+                                                .tooltip("Remove engine")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.request_remove_version(&v, cx);
+                                                }))
+                                        })
                         )
                         .context_menu(move |mut menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
                             let (weak, path, version) =
@@ -265,17 +259,7 @@ fn render_installed_grid(
                             let launch_src = version.eq_ignore_ascii_case("src");
                             menu = menu.menu_handler_with_icon("Launch", IconName::Play, move |_, cx| {
                                 let _ = launch_weak.update(cx, |this, cx| {
-                                    if launch_src {
-                                        this.launch_src_standalone(launch_path.clone(), cx);
-                                    } else {
-                                        let path = launch_path.clone();
-                                        cx.spawn(async move |_, _| {
-                                            if let Err(error) = installer_service::launch_engine(&path) {
-                                                tracing::error!("Launch failed: {}", error);
-                                            }
-                                        })
-                                        .detach();
-                                    }
+                                    launch_installed(this, launch_path.clone(), launch_src, cx);
                                 });
                             });
 
@@ -321,7 +305,45 @@ fn render_installed_grid(
                                 .into_any_element()
                     })),
                 ),
+                ),
         )
+        // The install modal shows the same list view, so only draw it once.
+        .when(!screen.state.ui.show_install_modal, |this| {
+            this.child(section_title("Available", &theme)).child(
+                div()
+                    .w_full()
+                    .flex_1()
+                    .min_h(px(200.))
+                    .child(render_install_panel(screen, cx)),
+            )
+        })
+}
+
+fn section_title(label: &'static str, theme: &ui::Theme) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .text_sm()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme.foreground)
+        .child(label)
+}
+
+fn launch_installed(
+    screen: &mut EntryScreen,
+    path: std::path::PathBuf,
+    is_src: bool,
+    cx: &mut Context<EntryScreen>,
+) {
+    if is_src {
+        screen.launch_src_standalone(path, cx);
+    } else {
+        cx.spawn(async move |_, _| {
+            if let Err(error) = installer_service::launch_engine(&path) {
+                tracing::error!("Launch failed: {}", error);
+            }
+        })
+        .detach();
+    }
 }
 
 /// Channel and refresh controls above the release list, for the Install Engine

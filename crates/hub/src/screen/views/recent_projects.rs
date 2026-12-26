@@ -1,13 +1,15 @@
 use gpui::prelude::*;
 use gpui::*;
 use std::path::{Path, PathBuf};
-use ui::{
+use ui::{Sizable as _, 
     button::Button, button::ButtonVariants as _, h_flex, menu::context_menu::ContextMenuExt as _,
     menu::PopupMenu, v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, StyledExt,
 };
 
+use crate::core::state::ProjectFilter;
 use crate::core::types::{EntryScreenView, GitFetchStatus};
 use crate::screen::EntryScreen;
+use crate::service::project_service::RecentProject;
 use crate::util::formatters::format_timestamp;
 use crate::util::path_helpers::normalize_project_path;
 
@@ -16,7 +18,7 @@ pub fn render_recent_projects(
     available_width: f32,
     cx: &mut Context<EntryScreen>,
 ) -> impl IntoElement {
-    let theme = cx.theme();
+    let theme = cx.theme().clone();
     let columns = screen.calculate_columns(px(available_width + 220.0 + 64.0));
 
     let total_count = screen.state.recent_projects.projects.len();
@@ -27,20 +29,40 @@ pub fn render_recent_projects(
         .trim()
         .to_lowercase();
     let is_filtering = !query.is_empty();
-    let projects: Vec<crate::service::project_service::RecentProject> = screen
+    let filter = screen.state.ui.project_filter;
+    let grid = screen.state.ui.projects_grid;
+    let projects: Vec<RecentProject> = screen
         .state
         .recent_projects
         .projects
         .clone()
         .into_iter()
         .filter(|project| {
-            if !is_filtering {
-                return true;
-            }
-            project.name.to_lowercase().contains(&query)
+            !is_filtering
+                || project.name.to_lowercase().contains(&query)
                 || project.path.to_lowercase().contains(&query)
         })
+        .filter(|project| match filter {
+            ProjectFilter::All => true,
+            ProjectFilter::Updates => matches!(
+                screen.state.git_fetch_statuses.lock().get(&project.path),
+                Some(GitFetchStatus::UpdatesAvailable(_))
+            ),
+            ProjectFilter::NeedsEngine => screen
+                .missing_engine_for_project(Path::new(&project.path))
+                .is_some(),
+        })
         .collect();
+    // Timestamps are "%Y-%m-%d %H:%M", so they order as text.
+    let last_opened = screen
+        .state
+        .recent_projects
+        .projects
+        .iter()
+        .filter(|project| project.last_opened.is_some())
+        .max_by(|a, b| a.last_opened.cmp(&b.last_opened))
+        .cloned()
+        .filter(|_| !is_filtering && filter == ProjectFilter::All);
     let project_count = projects.len();
     let is_empty = total_count == 0;
     let no_matches = !is_empty && project_count == 0;
@@ -50,6 +72,7 @@ pub fn render_recent_projects(
         .px_8()
         .pt_5()
         .pb_6()
+        .children(last_opened.map(|project| render_continue_card(&project, cx)))
         .child(
             h_flex()
                 .w_full()
@@ -85,6 +108,22 @@ pub fn render_recent_projects(
                         }),
                 )
                 .child(
+                    h_flex()
+                        .gap_1()
+                        .child(view_button("view-list", "List", IconName::List, !grid).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.state.ui.projects_grid = false;
+                                cx.notify();
+                            },
+                        )))
+                        .child(view_button("view-grid", "Grid", IconName::LayoutDashboard, grid).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.state.ui.projects_grid = true;
+                                cx.notify();
+                            },
+                        ))),
+                )
+                .child(
                     Button::new("refresh-projects")
                         .icon(IconName::Refresh)
                         .compact()
@@ -93,6 +132,48 @@ pub fn render_recent_projects(
                         .tooltip("Check for git updates")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.start_git_fetch_all(cx);
+                        })),
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .pb_4()
+                .gap_2()
+                .items_center()
+                .children(
+                    [
+                        ("filter-all", "All", ProjectFilter::All),
+                        ("filter-updates", "Updates", ProjectFilter::Updates),
+                        ("filter-engine", "Needs engine", ProjectFilter::NeedsEngine),
+                    ]
+                    .map(|(id, label, value)| {
+                        choice_button(id, label, filter == value).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.state.ui.project_filter = value;
+                                cx.notify();
+                            },
+                        ))
+                    }),
+                )
+                .child(div().flex_1())
+                .child(
+                    Button::new("home-clone-git")
+                        .icon(IconName::GitBranch)
+                        .label("Clone from Git")
+                        .compact()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_clone_git_modal(cx);
+                        })),
+                )
+                .child(
+                    Button::new("home-open-folder")
+                        .icon(IconName::FolderOpen)
+                        .label("Open folder")
+                        .compact()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_folder_dialog(cx);
                         })),
                 ),
         )
@@ -123,7 +204,7 @@ pub fn render_recent_projects(
                                 div()
                                     .text_sm()
                                     .text_color(theme.muted_foreground.opacity(0.7))
-                                    .child("Open a folder from the sidebar or choose a template to get started"),
+                                    .child("Open a folder or choose a template to get started"),
                             ),
                     )
                 })
@@ -144,63 +225,131 @@ pub fn render_recent_projects(
                                 div()
                                     .text_sm()
                                     .text_color(theme.muted_foreground)
-                                    .child(format!("No projects match \u{201C}{}\u{201D}", query)),
+                                    .child(if is_filtering {
+                                        format!("No projects match \u{201C}{}\u{201D}", query)
+                                    } else if filter == ProjectFilter::Updates {
+                                        "No projects have updates".to_string()
+                                    } else {
+                                        "No projects need an engine".to_string()
+                                    }),
                             ),
                     )
                 })
-                .when(!is_empty && !no_matches, |this| {
+                .when(!is_empty && !no_matches && grid, |this| {
                     this.child(
-                    v_flex()
-                            .w_full()
-                            .child(h_flex().flex_wrap().gap_6().children(
-                                projects.iter().map(
-                                    |project| render_project_card(screen, project, columns, cx),
-                                ),
-                            )),
+                        h_flex().flex_wrap().gap_6().children(
+                            projects
+                                .iter()
+                                .map(|project| render_project_card(screen, project, columns, cx)),
+                        ),
+                    )
+                })
+                .when(!is_empty && !no_matches && !grid, |this| {
+                    this.child(
+                        v_flex().w_full().gap_2().children(
+                            projects
+                                .iter()
+                                .map(|project| render_project_row(screen, project, cx)),
+                        ),
                     )
                 }),
         )
 }
 
-fn render_project_card(
-    screen: &mut EntryScreen,
-    project: &crate::service::project_service::RecentProject,
-    _columns: usize,
+/// One half of the List/Grid switch, sized to be easy to see and hit.
+fn view_button(id: &'static str, label: &'static str, icon: IconName, selected: bool) -> Button {
+    let button = Button::new(id).icon(icon).label(label).large();
+    if selected {
+        button.primary()
+    } else {
+        button.ghost()
+    }
+}
+
+/// A compact toggle for the filters.
+fn choice_button(id: &'static str, label: &'static str, selected: bool) -> Button {
+    let button = Button::new(id).label(label).compact();
+    if selected {
+        button.primary()
+    } else {
+        button.ghost()
+    }
+}
+
+fn render_continue_card(
+    project: &RecentProject,
     cx: &mut Context<EntryScreen>,
 ) -> impl IntoElement {
     let theme = cx.theme();
-    let path = project.path.clone();
-    let path_open = path.clone();
-    let path_git = path.clone();
-    let path_settings = path.clone();
-    let path_remove = path.clone();
-    let name = project.name.clone();
-    let normalized = normalize_project_path(&path);
-    let timestamp = project.last_opened.as_deref().unwrap_or("").to_string();
-    let formatted_time = format_timestamp(&timestamp);
-    let (fetch_status, has_discovered_git_status) = {
-        let statuses = screen.state.git_fetch_statuses.lock();
-        (
-            statuses
-                .get(&path)
-                .cloned()
-                .unwrap_or(GitFetchStatus::NotStarted),
-            statuses.contains_key(&path),
+    let path_open = project.path.clone();
+    let path_git = project.path.clone();
+
+    h_flex()
+        .w_full()
+        .mb_5()
+        .p_4()
+        .gap_3()
+        .items_center()
+        .rounded_xl()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.secondary.opacity(0.08))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child("CONTINUE"),
+                )
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(theme.foreground)
+                        .truncate()
+                        .child(project.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(normalize_project_path(&project.path)),
+                ),
         )
-    };
-    let show_git_status = project.is_git || has_discovered_git_status;
+        .child(
+            Button::new("continue-git")
+                .icon(IconName::GitBranch)
+                .label("Git")
+                .compact()
+                .ghost()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_git_manager(PathBuf::from(&path_git), cx);
+                })),
+        )
+        .child(
+            Button::new("continue-open")
+                .icon(IconName::Play)
+                .label("Open project")
+                .primary()
+                .compact()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.launch_project(PathBuf::from(&path_open), cx);
+                })),
+        )
+}
 
-    let thumbnail = screen
-        .state
-        .project_thumbnails
-        .get(&path)
-        .and_then(|t| t.clone());
-
-    let missing_engine = screen.missing_engine_for_project(Path::new(&path));
-
-    let weak = cx.entity().downgrade();
-    let m_path = path.clone();
-    let menu = move |mut menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>| {
+/// The right-click menu shared by project rows and cards.
+fn project_menu(
+    weak: WeakEntity<EntryScreen>,
+    path: String,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    let m_path = path;
+    move |mut menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>| {
         let (w, p) = (weak.clone(), m_path.clone());
         menu = menu.menu_handler_with_icon("Open", IconName::Play, move |_, cx| {
             let _ = w.update(cx, |this, cx| this.launch_project(PathBuf::from(&p), cx));
@@ -240,7 +389,249 @@ fn render_project_card(
             });
         });
         menu
+    }
+}
+
+/// Git status of a project, when it is a repository.
+fn project_git_status(
+    screen: &EntryScreen,
+    project: &RecentProject,
+) -> Option<GitFetchStatus> {
+    let statuses = screen.state.git_fetch_statuses.lock();
+    let found = statuses.get(&project.path).cloned();
+    (project.is_git || found.is_some()).then(|| found.unwrap_or(GitFetchStatus::NotStarted))
+}
+
+fn render_project_row(
+    screen: &mut EntryScreen,
+    project: &RecentProject,
+    cx: &mut Context<EntryScreen>,
+) -> impl IntoElement {
+    let path = project.path.clone();
+    let thumbnail = screen
+        .state
+        .project_thumbnails
+        .get(&path)
+        .and_then(|t| t.clone());
+    let required = screen.required_engine_for_project(Path::new(&path));
+    let missing_engine = screen.missing_engine_for_project(Path::new(&path));
+    let git_status = project_git_status(screen, project);
+    let git = git_status.map(|status| {
+        render_git_status(status, path.clone(), screen, cx).into_any_element()
+    });
+    let formatted_time = format_timestamp(project.last_opened.as_deref().unwrap_or(""));
+    let menu = project_menu(cx.entity().downgrade(), path.clone());
+    let theme = cx.theme();
+    let path_open = path.clone();
+    let path_launch = path.clone();
+    let path_git = path.clone();
+    let path_settings = path.clone();
+    let path_remove = path.clone();
+
+    h_flex()
+        .id(SharedString::from(format!("project-row-{}", path)))
+        .w_full()
+        .px_3()
+        .py_2()
+        .gap_3()
+        .items_center()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.secondary.opacity(0.08))
+        .cursor_pointer()
+        .hover(|this| {
+            this.bg(theme.secondary.opacity(0.15))
+                .border_color(theme.accent.opacity(0.4))
+        })
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if !window.default_prevented() {
+                this.launch_project(PathBuf::from(&path_open), cx);
+            }
+        }))
+        .child(
+            div()
+                .flex_shrink_0()
+                .size(px(40.))
+                .rounded_md()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.secondary.opacity(0.2))
+                .map(|this| match thumbnail {
+                    Some(image) => this.child(
+                        gpui::img(ImageSource::Render(image))
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Cover),
+                    ),
+                    None => this.child(
+                        Icon::new(IconName::Folder)
+                            .size(px(18.))
+                            .text_color(theme.muted_foreground.opacity(0.5)),
+                    ),
+                }),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .truncate()
+                        .child(project.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(normalize_project_path(&path)),
+                ),
+        )
+        // Engine: the version the project asks for, or a prompt to install it.
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .w(px(150.))
+                .gap_2()
+                .items_center()
+                .map(|this| match (missing_engine, required) {
+                    (Some(missing), _) => {
+                        let p = path.clone();
+                        let label = format!("Install {}", missing);
+                        this.child(
+                            Button::new(SharedString::from(format!("row-install-{}", p)))
+                                .icon(IconName::WarningTriangle)
+                                .label(label)
+                                .compact()
+                                .tooltip("This engine version is not installed")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    window.prevent_default();
+                                    this.request_engine_install(
+                                        PathBuf::from(&p),
+                                        missing.clone(),
+                                        cx,
+                                    );
+                                })),
+                        )
+                    }
+                    (None, Some(version)) => this.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(format!("Engine {}", version)),
+                    ),
+                    (None, None) => this,
+                }),
+        )
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .w(px(130.))
+                .items_center()
+                .overflow_hidden()
+                .capture_any_mouse_up(|_, window, _| window.prevent_default())
+                .children(git),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(70.))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(formatted_time),
+        )
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .gap_1()
+                .capture_any_mouse_up(|_, window, _| window.prevent_default())
+                .child(
+                    Button::new(SharedString::from(format!("row-open-{}", path)))
+                        .icon(IconName::Play)
+                        .compact()
+                        .ghost()
+                        .tooltip("Open")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.launch_project(PathBuf::from(&path_launch), cx);
+                        })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("row-git-{}", path)))
+                        .icon(IconName::GitBranch)
+                        .compact()
+                        .ghost()
+                        .tooltip("Git Manager")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_git_manager(PathBuf::from(&path_git), cx);
+                        })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("row-settings-{}", path)))
+                        .icon(IconName::Settings)
+                        .compact()
+                        .ghost()
+                        .tooltip("Project Settings")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_project_settings(PathBuf::from(&path_settings), cx);
+                        })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("row-remove-{}", path)))
+                        .icon(IconName::Close)
+                        .compact()
+                        .ghost()
+                        .tooltip("Remove from recent")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_recent_project(&path_remove, cx);
+                        })),
+                ),
+        )
+        .context_menu(menu)
+}
+
+fn render_project_card(
+    screen: &mut EntryScreen,
+    project: &crate::service::project_service::RecentProject,
+    _columns: usize,
+    cx: &mut Context<EntryScreen>,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let path = project.path.clone();
+    let path_open = path.clone();
+    let path_git = path.clone();
+    let path_settings = path.clone();
+    let path_remove = path.clone();
+    let name = project.name.clone();
+    let normalized = normalize_project_path(&path);
+    let timestamp = project.last_opened.as_deref().unwrap_or("").to_string();
+    let formatted_time = format_timestamp(&timestamp);
+    let (fetch_status, has_discovered_git_status) = {
+        let statuses = screen.state.git_fetch_statuses.lock();
+        (
+            statuses
+                .get(&path)
+                .cloned()
+                .unwrap_or(GitFetchStatus::NotStarted),
+            statuses.contains_key(&path),
+        )
     };
+    let show_git_status = project.is_git || has_discovered_git_status;
+
+    let thumbnail = screen
+        .state
+        .project_thumbnails
+        .get(&path)
+        .and_then(|t| t.clone());
+
+    let missing_engine = screen.missing_engine_for_project(Path::new(&path));
+
+    let menu = project_menu(cx.entity().downgrade(), path.clone());
 
     let card = v_flex()
         .id(SharedString::from(format!("project-card-{}", path)))
