@@ -22,18 +22,12 @@ pub fn render_cloud_projects(
         screen.state.ui.cloud_intro_page = 0;
     }
 
-    if let Some(server_idx) = screen.state.selected_cloud_server {
-        if server_idx >= screen.state.cloud_servers.len() {
-            screen.state.selected_cloud_server = None;
-        } else {
-            if screen.state.ui.show_add_server {
-                screen.state.ui.show_add_server = false;
-            }
-            if screen.state.ui.show_create_project {
-                return render_create_project_form(screen, server_idx, cx).into_any_element();
-            }
-            return render_server_detail(screen, server_idx, cx).into_any_element();
-        }
+    if screen
+        .state
+        .selected_cloud_server
+        .is_some_and(|idx| idx >= screen.state.cloud_servers.len())
+    {
+        screen.state.selected_cloud_server = None;
     }
 
     if screen.state.ui.show_add_server {
@@ -41,6 +35,24 @@ pub fn render_cloud_projects(
     }
 
     render_server_list(screen, cx).into_any_element()
+}
+
+/// The right-hand pane: the selected server, or its new-project form.
+fn render_server_pane(screen: &mut EntryScreen, cx: &mut Context<EntryScreen>) -> AnyElement {
+    match screen.state.selected_cloud_server {
+        Some(idx) if screen.state.ui.show_create_project => {
+            render_create_project_form(screen, idx, cx).into_any_element()
+        }
+        Some(idx) => render_server_detail(screen, idx, cx).into_any_element(),
+        None => v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child("Select a server to see its projects")
+            .into_any_element(),
+    }
 }
 
 fn status_dot(color: gpui::Hsla, animated: bool) -> AnyElement {
@@ -65,7 +77,7 @@ fn status_dot(color: gpui::Hsla, animated: bool) -> AnyElement {
 }
 
 fn render_server_list(screen: &mut EntryScreen, cx: &mut Context<EntryScreen>) -> impl IntoElement {
-    let theme = cx.theme();
+    let theme = cx.theme().clone();
     let has_servers = !screen.state.cloud_servers.is_empty();
 
     v_flex()
@@ -161,20 +173,33 @@ fn render_server_list(screen: &mut EntryScreen, cx: &mut Context<EntryScreen>) -
         .when(has_servers, |this| {
             let servers = screen.state.cloud_servers.clone();
             this.child(
-                v_flex()
-                    .id("cloud-servers-scroll")
+                h_flex()
                     .flex_1()
                     .min_h_0()
-                    .scrollable(gpui::Axis::Vertical)
-                    .px_8()
-                    .pb_6()
+                    .w_full()
+                    .items_start()
                     .child(
-                        v_flex().max_w(px(800.)).gap_4().children(
-                            servers
-                                .iter()
-                                .enumerate()
-                                .map(|(idx, server)| render_server_card(screen, idx, server, cx)),
-                        ),
+                        v_flex()
+                            .id("cloud-servers-scroll")
+                            .flex_shrink_0()
+                            .w(px(320.))
+                            .h_full()
+                            .scrollable(gpui::Axis::Vertical)
+                            .pl_8()
+                            .pb_6()
+                            .child(v_flex().w_full().gap_3().children(
+                                servers.iter().enumerate().map(|(idx, server)| {
+                                    render_server_card(screen, idx, server, cx)
+                                }),
+                            )),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .child(render_server_pane(screen, cx)),
                     ),
             )
         })
@@ -211,6 +236,7 @@ fn render_server_card(
         _ => 0,
     };
     let is_online = matches!(&server.status, CloudServerStatus::Online { .. });
+    let is_selected = screen.state.selected_cloud_server == Some(idx);
 
     v_flex()
         .id(SharedString::from(format!("cloud-server-{idx}")))
@@ -219,8 +245,14 @@ fn render_server_card(
         .gap_3()
         .rounded_xl()
         .border_1()
-        .border_color(theme.border)
-        .bg(theme.secondary.opacity(0.08))
+        .border_color(if is_selected {
+            theme.primary.opacity(0.6)
+        } else {
+            theme.border
+        })
+        .bg(theme
+            .secondary
+            .opacity(if is_selected { 0.2 } else { 0.08 }))
         .cursor_pointer()
         .hover(|this| {
             this.bg(theme.secondary.opacity(0.15))
@@ -499,17 +531,6 @@ fn render_server_detail(
                 .pb_4()
                 .gap_3()
                 .items_center()
-                .child(
-                    Button::new("back-to-server-list")
-                        .compact()
-                        .ghost()
-                        .icon(IconName::ChevronLeft)
-                        .label("Servers")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.selected_cloud_server = None;
-                            cx.notify();
-                        })),
-                )
                 .child(
                     div()
                         .flex_1()

@@ -44,6 +44,20 @@ pub struct UiState {
     pub show_clone_git_modal: bool,
     /// The engine-then-plugins setup shown after onboarding.
     pub setup_flow: Option<crate::core::types::SetupFlow>,
+    /// Home shows projects as cards with thumbnails instead of rows.
+    pub projects_grid: bool,
+    pub project_filter: ProjectFilter,
+    /// Templates category filter; `None` shows every category.
+    pub template_category: Option<String>,
+}
+
+/// Which recent projects Home lists.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProjectFilter {
+    #[default]
+    All,
+    Updates,
+    NeedsEngine,
 }
 
 impl UiState {
@@ -71,6 +85,9 @@ impl UiState {
             show_new_project_modal: false,
             show_clone_git_modal: false,
             setup_flow: None,
+            projects_grid: false,
+            project_filter: ProjectFilter::default(),
+            template_category: None,
         }
     }
 }

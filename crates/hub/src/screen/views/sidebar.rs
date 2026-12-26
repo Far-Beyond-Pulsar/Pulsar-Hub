@@ -264,6 +264,11 @@ pub fn render_sidebar(screen: &mut EntryScreen, cx: &mut Context<EntryScreen>) -
                     hover_bg,
                     cx.listener(|this, _, _, cx| {
                         this.state.ui.view = EntryScreenView::Versions;
+                        if this.state.versions.available_releases.is_empty()
+                            && !this.state.versions.fetching
+                        {
+                            this.refresh_versions(cx);
+                        }
                         cx.notify();
                     }),
                 )),

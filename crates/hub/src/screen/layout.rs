@@ -112,6 +112,16 @@ pub fn render_layout(
                                     )
                                     .content(move |_, _| theme_picker.clone()),
                                 )
+                                .child(
+                                    Button::new("titlebar-new-project")
+                                        .icon(IconName::Plus)
+                                        .label("New project")
+                                        .primary()
+                                        .compact()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_new_project_modal(cx);
+                                        })),
+                                )
                         }))
                         .child(match view {
                             EntryScreenView::Home => {
