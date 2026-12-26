@@ -12,23 +12,48 @@ pub struct HomeSlide {
     pub image: Option<Arc<RenderImage>>,
 }
 
-/// Fetch the public blog previews and current engine releases using the
-/// launcher's bundled TLS backend, then decode every available cover before
-/// returning so slide changes never block the UI thread.
-pub fn load_home_feed_blocking() -> Vec<HomeSlide> {
-    let client =
-        match reqwest_client::apply_bundled_tls_blocking(reqwest::blocking::Client::builder())
-            .user_agent("Pulsar-Hub/1.0")
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-        {
-            Ok(client) => client,
-            Err(error) => {
-                tracing::warn!("Could not create home feed client: {error}");
-                return Vec::new();
-            }
-        };
+/// The home page slides, without covers, and each slide's cover URL (empty when
+/// it has none).
+pub struct HomeFeed {
+    pub slides: Vec<HomeSlide>,
+    pub image_urls: Vec<String>,
+}
 
+/// Fetch the public blog previews and current engine releases using the
+/// launcher's bundled TLS backend. Covers are fetched separately
+/// ([`load_cover_blocking`]) so the text never waits for them.
+pub fn load_home_feed_blocking() -> HomeFeed {
+    // The two sources are independent: fetch them side by side.
+    let (posts, releases) = std::thread::scope(|scope| {
+        let releases = scope.spawn(load_release_slides);
+        (load_blog_slides(), releases.join().unwrap_or_default())
+    });
+
+    let (mut slides, mut image_urls): (Vec<_>, Vec<_>) = posts.into_iter().unzip();
+    image_urls.resize(slides.len() + releases.len(), String::new());
+    slides.extend(releases);
+    HomeFeed { slides, image_urls }
+}
+
+/// Download and decode one cover off the UI thread, so slide changes never
+/// block it.
+pub fn load_cover_blocking(url: &str) -> Option<Arc<RenderImage>> {
+    fetch_image(&client()?, url)
+}
+
+fn client() -> Option<reqwest::blocking::Client> {
+    reqwest_client::apply_bundled_tls_blocking(reqwest::blocking::Client::builder())
+        .user_agent("Pulsar-Hub/1.0")
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|error| tracing::warn!("Could not create home feed client: {error}"))
+        .ok()
+}
+
+fn load_blog_slides() -> Vec<(HomeSlide, String)> {
+    let Some(client) = client() else {
+        return Vec::new();
+    };
     let mut slides = Vec::new();
     match client
         .get("https://pulsarnative.com/blog/blog-preview.json")
@@ -53,19 +78,24 @@ pub fn load_home_feed_blocking() -> Vec<HomeSlide> {
                     continue;
                 }
                 let image_url = json_text(&post, "thumbnail");
-                slides.push(HomeSlide {
+                let slide = HomeSlide {
                     kind: "Pulsar Blog".into(),
                     title,
                     description: json_text(&post, "description"),
                     date: json_text(&post, "date"),
                     url,
-                    image: fetch_image(&client, &image_url),
-                });
+                    image: None,
+                };
+                slides.push((slide, image_url));
             }
         }
         Err(error) => tracing::warn!("Could not load Pulsar blog previews: {error}"),
     }
+    slides
+}
 
+fn load_release_slides() -> Vec<HomeSlide> {
+    let mut slides = Vec::new();
     match crate::service::installer_service::fetch_repo_releases_blocking(
         "Far-Beyond-Pulsar/Pulsar-Native",
         1,

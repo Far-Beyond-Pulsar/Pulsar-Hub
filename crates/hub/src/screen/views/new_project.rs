@@ -1,7 +1,8 @@
 use gpui::prelude::*;
 use gpui::*;
 use ui::{
-    button::Button, button::ButtonVariants as _, h_flex, v_flex, ActiveTheme as _, Icon, IconName,
+    button::Button, button::ButtonVariants as _, h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon,
+    IconName,
 };
 
 use crate::screen::EntryScreen;
@@ -24,9 +25,22 @@ fn render_new_project_content(
     screen: &mut EntryScreen,
     cx: &mut Context<EntryScreen>,
 ) -> impl IntoElement {
+    let name = screen.state.input.new_project_name_text.clone();
+    let location = screen.new_project_location();
+    let checked = crate::service::project_service::ProjectService::check_new_project(
+        &location, &name,
+    );
+    // Say nothing about an empty box; the disabled button is enough.
+    let error = screen.state.input.new_project_error.clone().or_else(|| {
+        checked
+            .as_ref()
+            .err()
+            .filter(|_| !name.is_empty())
+            .cloned()
+    });
+    let creating = screen.state.input.creating_project;
     let theme = cx.theme();
     let project_name_input = screen.inputs().new_project_name.clone();
-    let selected_path = screen.state.input.new_project_path.clone();
 
     v_flex()
         .gap_4()
@@ -81,13 +95,8 @@ fn render_new_project_content(
                                         .border_1()
                                         .border_color(theme.border)
                                         .text_sm()
-                                        .text_color(if selected_path.is_some() { theme.foreground } else { theme.muted_foreground })
-                                        .child(
-                                            selected_path
-                                                .as_ref()
-                                                .map(|p| p.to_string_lossy().to_string())
-                                                .unwrap_or_else(|| "Choose a folder...".to_string()),
-                                        ),
+                                        .text_color(theme.foreground)
+                                        .child(location.to_string_lossy().to_string()),
                                 )
                                 .child(
                                     Button::new("browse-location")
@@ -122,6 +131,9 @@ fn render_new_project_content(
                                 .child("A Pulsar.toml manifest file\nassets/ scenes/ scripts/ prefabs/ directories\na Git repository initialized"),
                         ),
                 )
+                .when_some(error, |this, error| {
+                    this.child(div().text_sm().text_color(theme.danger).child(error))
+                })
                 .child(
                     h_flex()
                         .pt_2()
@@ -129,8 +141,10 @@ fn render_new_project_content(
                             Button::new("create-project-btn")
                                 .label("Create Project")
                                 .primary()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.create_new_project(cx);
+                                .disabled(checked.is_err() || creating)
+                                .loading(creating)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.create_new_project(window, cx);
                                 })),
                         ),
                 ),

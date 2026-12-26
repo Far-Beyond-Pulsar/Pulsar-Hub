@@ -3,6 +3,7 @@ pub mod confetti;
 pub mod clone_git;
 pub mod cloud_intro_modal;
 pub mod cloud_projects;
+pub mod confirm_modals;
 pub mod dependency_setup;
 pub mod download_manager;
 pub mod engine_install_prompt;

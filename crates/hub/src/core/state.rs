@@ -28,6 +28,8 @@ pub struct UiState {
     pub show_create_project: bool,
     pub show_install_modal: bool,
     pub engine_prompt: Option<crate::core::types::EnginePrompt>,
+    pub pending_engine_removal: Option<crate::core::types::PendingEngineRemoval>,
+    pub pending_cloud_delete: Option<crate::core::types::PendingCloudDelete>,
     pub pending_engine_install: Option<String>,
     pub release_notes_modal: Option<crate::core::types::ReleaseNotesModal>,
     /// True while the "src" engine is being compiled from a local source checkout.
@@ -58,6 +60,8 @@ impl UiState {
             show_create_project: false,
             show_install_modal: false,
             engine_prompt: None,
+            pending_engine_removal: None,
+            pending_cloud_delete: None,
             pending_engine_install: None,
             release_notes_modal: None,
             building_src: false,
@@ -167,6 +171,7 @@ impl InputEntities {
                     let _ = s3.update(cx, |this, cx| {
                         this.state.input.new_project_name_text =
                             this.inputs().new_project_name.read(cx).text().to_string();
+                        this.state.input.new_project_error = None;
                         cx.notify();
                     });
                 }
@@ -292,6 +297,8 @@ pub struct InputValues {
     pub git_upstream_url_text: String,
     pub new_project_name_text: String,
     pub new_project_path: Option<PathBuf>,
+    pub new_project_error: Option<String>,
+    pub creating_project: bool,
     pub add_server_alias_text: String,
     pub add_server_url_text: String,
     pub add_server_email_text: String,
@@ -308,6 +315,8 @@ impl InputValues {
             git_upstream_url_text: String::new(),
             new_project_name_text: String::new(),
             new_project_path: None,
+            new_project_error: None,
+            creating_project: false,
             add_server_alias_text: String::new(),
             add_server_url_text: String::new(),
             add_server_email_text: String::new(),
@@ -385,6 +394,9 @@ pub struct AppState {
     pub add_server_error: Option<String>,
     /// The last cloud action that failed, shown on the Cloud Projects page.
     pub cloud_error: Option<String>,
+    /// Ids of cloud projects with a request in flight.
+    pub cloud_busy: std::collections::HashSet<String>,
+    pub creating_cloud_project: bool,
 
     pub auth: AuthState,
     pub theme_picker: gpui::Entity<ui_shell::ThemePicker>,
@@ -427,6 +439,8 @@ pub struct AppState {
     pub template_thumbnail_queue: VecDeque<Template>,
 
     pub versions: crate::core::types::VersionState,
+    /// Measures installed engines in the background; dropping it cancels.
+    pub(crate) engine_size_task: Option<Task<()>>,
     /// Per-project disk usage for the Storage page.
     pub storage: StorageState,
     pub download_manager_view: Entity<crate::screen::views::download_manager::DownloadManagerView>,
@@ -522,6 +536,8 @@ impl AppState {
             add_server_logging_in: false,
             add_server_error: None,
             cloud_error: None,
+            cloud_busy: Default::default(),
+            creating_cloud_project: false,
             auth: AuthState::new(cx),
             theme_picker: cx.new(|cx| ui_shell::ThemePicker::new(window, cx)),
             friends_screen: cx.new(|cx| ui_friends::FriendsScreen::new_without_invite(window, cx)),
@@ -552,6 +568,7 @@ impl AppState {
             template_thumbnails: HashMap::new(),
             template_thumbnail_inflight: 0,
             template_thumbnail_queue: VecDeque::new(),
+            engine_size_task: None,
             versions: crate::core::types::VersionState {
                 installed: installed_versions,
                 ..Default::default()

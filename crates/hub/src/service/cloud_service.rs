@@ -201,83 +201,60 @@ impl CloudService {
         Some((status, projects))
     }
 
-    pub fn prepare_workspace(base_url: &str, workspace_id: &str, token: &str) {
+    pub fn prepare_workspace(
+        base_url: &str,
+        workspace_id: &str,
+        token: &str,
+    ) -> Result<(), String> {
         let url = format!("{}/api/v1/workspaces/{}/prepare", base_url, workspace_id);
-        let tok: Option<String> = if token.is_empty() {
-            None
-        } else {
-            Some(token.to_string())
-        };
-        Self::send_post(&url, tok);
+        Self::send(token, |client| client.post(url))
     }
 
-    pub fn stop_workspace(base_url: &str, workspace_id: &str, token: &str) {
+    pub fn stop_workspace(base_url: &str, workspace_id: &str, token: &str) -> Result<(), String> {
         let url = format!("{}/api/v1/workspaces/{}/stop", base_url, workspace_id);
-        let tok: Option<String> = if token.is_empty() {
-            None
-        } else {
-            Some(token.to_string())
-        };
-        Self::send_post(&url, tok);
+        Self::send(token, |client| client.post(url))
     }
 
-    pub fn create_workspace(base_url: &str, name: &str, description: &str, token: &str) {
+    pub fn create_workspace(
+        base_url: &str,
+        name: &str,
+        description: &str,
+        token: &str,
+    ) -> Result<(), String> {
         let url = format!("{}/api/v1/workspaces", base_url);
         let body = serde_json::json!({ "name": name, "description": description });
-        let tok: Option<String> = if token.is_empty() {
-            None
-        } else {
-            Some(token.to_string())
-        };
-        let Ok(client) =
-            reqwest_client::apply_bundled_tls_blocking(reqwest::blocking::Client::builder())
-                .timeout(std::time::Duration::from_secs(10))
-                .build()
-        else {
-            return;
-        };
-        let req = client.post(&url).json(&body);
-        let req = if let Some(ref t) = tok {
-            req.bearer_auth(t)
-        } else {
-            req
-        };
-        let _ = req.send();
+        Self::send(token, |client| client.post(url).json(&body))
     }
 
-    pub fn delete_workspace(base_url: &str, workspace_id: &str, token: &str) {
+    pub fn delete_workspace(base_url: &str, workspace_id: &str, token: &str) -> Result<(), String> {
         let url = format!("{}/api/v1/workspaces/{}", base_url, workspace_id);
-        let Ok(client) =
-            reqwest_client::apply_bundled_tls_blocking(reqwest::blocking::Client::builder())
-                .timeout(std::time::Duration::from_secs(10))
-                .build()
-        else {
-            return;
-        };
-        let req = client.delete(&url);
-        let req = if token.is_empty() {
-            req
-        } else {
-            req.bearer_auth(token)
-        };
-        let _ = req.send();
+        Self::send(token, |client| client.delete(url))
     }
 
-    fn send_post(url: &str, token: Option<String>) {
-        let Ok(client) =
+    /// Send one change to the server; anything but a success status is an error.
+    fn send(
+        token: &str,
+        request: impl FnOnce(&reqwest::blocking::Client) -> reqwest::blocking::RequestBuilder,
+    ) -> Result<(), String> {
+        let client =
             reqwest_client::apply_bundled_tls_blocking(reqwest::blocking::Client::builder())
                 .timeout(std::time::Duration::from_secs(10))
                 .build()
-        else {
-            return;
-        };
-        let req = client.post(url);
-        let req = if let Some(ref t) = token {
-            req.bearer_auth(t)
-        } else {
-            req
-        };
-        let _ = req.send();
+                .map_err(|e| e.to_string())?;
+        let mut request = request(&client);
+        if !token.is_empty() {
+            request = request.bearer_auth(token);
+        }
+        let response = request
+            .send()
+            .map_err(|e| format!("The server could not be reached: {e}"))?;
+        match response.status() {
+            status if status.is_success() => Ok(()),
+            reqwest::StatusCode::UNAUTHORIZED => {
+                Err("Your sign-in has expired. Remove the server and add it again.".into())
+            }
+            status => Err(format!("The server refused the request ({status}).")),
+        }
     }
 
     /// Open a cloud workspace by configuring the virtual filesystem and starting a session.
@@ -359,15 +336,24 @@ impl CloudService {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_insecure, normalize_url};
+    use super::{is_insecure, normalize_url, CloudService};
 
     #[test]
     fn a_url_without_a_scheme_is_https_unless_local() {
-        assert_eq!(normalize_url(" host.example.com/ "), "https://host.example.com");
-        assert_eq!(normalize_url("192.168.1.5:8080"), "https://192.168.1.5:8080");
+        assert_eq!(
+            normalize_url(" host.example.com/ "),
+            "https://host.example.com"
+        );
+        assert_eq!(
+            normalize_url("192.168.1.5:8080"),
+            "https://192.168.1.5:8080"
+        );
         assert_eq!(normalize_url("localhost:8080"), "http://localhost:8080");
         assert_eq!(normalize_url("127.0.0.1"), "http://127.0.0.1");
-        assert_eq!(normalize_url("localhost.evil.com"), "https://localhost.evil.com");
+        assert_eq!(
+            normalize_url("localhost.evil.com"),
+            "https://localhost.evil.com"
+        );
         assert_eq!(normalize_url("http://host"), "http://host");
     }
 
@@ -377,5 +363,41 @@ mod tests {
         assert!(!is_insecure("http://localhost:8080"));
         assert!(!is_insecure("https://host.example.com"));
         assert!(!is_insecure("host.example.com"));
+    }
+
+    /// A local server that answers one request with `status`.
+    fn answer(status: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let request = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let read = stream.read(&mut buffer).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            String::from_utf8_lossy(&buffer[..read]).into_owned()
+        });
+        (base, request)
+    }
+
+    #[test]
+    fn delete_sends_the_token_and_succeeds() {
+        let (base, request) = answer("204 No Content");
+        assert_eq!(CloudService::delete_workspace(&base, "w1", "tok"), Ok(()));
+        let request = request.join().unwrap().to_lowercase();
+        assert!(request.starts_with("delete /api/v1/workspaces/w1 "));
+        assert!(request.contains("authorization: bearer tok"));
+    }
+
+    #[test]
+    fn a_refused_change_is_an_error() {
+        let (base, request) = answer("403 Forbidden");
+        let error = CloudService::stop_workspace(&base, "w1", "").unwrap_err();
+        assert!(error.contains("403"), "{error}");
+        request.join().unwrap();
     }
 }

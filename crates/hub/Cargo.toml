@@ -9,7 +9,7 @@ description = "Pulsar Engine Hub - project launcher, version manager, and instal
 # UI framework - use Pulsar-Native's ui (wgpui-component) for consistency
 ui.workspace = true
 gpui-ce.workspace = true
-wgpui-motion = { git = "https://github.com/Far-Beyond-Pulsar/WGPUI-Motion", rev = "7e8a5dadd0247d7dbea5ccdd5f5846afbcc86b8a" }
+wgpui-motion = { git = "https://github.com/Far-Beyond-Pulsar/WGPUI-Motion", rev = "d0603cc2bc08d6b1fff1821203ae4d4d0bc598cc" }
 
 # Pulsar-Native crates
 pulsar_auth.workspace = true
@@ -32,8 +32,6 @@ toml_edit = "0.22"
 
 # Async
 smol.workspace = true
-futures.workspace = true
-tokio.workspace = true
 reqwest = { workspace = true, features = ["blocking", "json"] }
 reqwest_client = { path = "../reqwest_client" }
 
@@ -69,7 +67,6 @@ hex = "0.4"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-runas = "1.2"
 # Keep this aligned with wgpu-hal's `windows` requirement so cargo unifies a
 # single copy; pinning older versions splits windows-core and breaks wgpu-hal.
 windows = { version = "0.62.0", features = ["Win32_System_SystemInformation"] }

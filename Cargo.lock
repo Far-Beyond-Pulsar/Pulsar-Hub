@@ -5797,7 +5797,6 @@ dependencies = [
  "engine_fs",
  "engine_state",
  "flate2",
- "futures",
  "git2",
  "gpui-ce",
  "hex",
@@ -5811,7 +5810,6 @@ dependencies = [
  "pulsar_studio_client",
  "reqwest_client",
  "rfd",
- "runas",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5819,7 +5817,6 @@ dependencies = [
  "smol",
  "tar",
  "tempfile",
- "tokio",
  "toml 1.1.4+spec-1.1.0",
  "toml_edit 0.22.27",
  "tracing",
@@ -6538,18 +6535,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb"
 dependencies = [
  "memchr",
-]
-
-[[package]]
-name = "runas"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b96d6b6c505282b007a9b009f2aa38b2fd0359b81a0430ceacc60f69ade4c6a0"
-dependencies = [
- "libc",
- "security-framework-sys",
- "which 4.4.2",
- "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -9731,23 +9716,11 @@ dependencies = [
 [[package]]
 name = "wgpui-motion"
 version = "0.1.0"
-source = "git+https://github.com/Far-Beyond-Pulsar/WGPUI-Motion?rev=7e8a5dadd0247d7dbea5ccdd5f5846afbcc86b8a#7e8a5dadd0247d7dbea5ccdd5f5846afbcc86b8a"
+source = "git+https://github.com/Far-Beyond-Pulsar/WGPUI-Motion?rev=d0603cc2bc08d6b1fff1821203ae4d4d0bc598cc#d0603cc2bc08d6b1fff1821203ae4d4d0bc598cc"
 dependencies = [
  "gpui-ce",
  "log",
  "web-time",
-]
-
-[[package]]
-name = "which"
-version = "4.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87ba24419a2078cd2b0f2ede2691b6c66d8e47836da3b6db8265ebad47afbfc7"
-dependencies = [
- "either",
- "home",
- "once_cell",
- "rustix 0.38.44",
 ]
 
 [[package]]
