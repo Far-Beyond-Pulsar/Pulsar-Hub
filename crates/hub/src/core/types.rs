@@ -535,3 +535,15 @@ pub enum SetupPage {
 pub struct SetupFlow {
     pub page: SetupPage,
 }
+
+/// An engine removal waiting for the user to confirm it.
+#[derive(Clone, Debug)]
+pub struct PendingEngineRemoval {
+    pub version: String,
+    pub path: std::path::PathBuf,
+    pub size_bytes: u64,
+    /// Recent projects that would open with this engine.
+    pub projects: Vec<String>,
+    pub removing: bool,
+    pub error: Option<String>,
+}

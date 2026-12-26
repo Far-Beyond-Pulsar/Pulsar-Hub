@@ -28,6 +28,7 @@ pub struct UiState {
     pub show_create_project: bool,
     pub show_install_modal: bool,
     pub engine_prompt: Option<crate::core::types::EnginePrompt>,
+    pub pending_engine_removal: Option<crate::core::types::PendingEngineRemoval>,
     pub pending_engine_install: Option<String>,
     pub release_notes_modal: Option<crate::core::types::ReleaseNotesModal>,
     /// True while the "src" engine is being compiled from a local source checkout.
@@ -58,6 +59,7 @@ impl UiState {
             show_create_project: false,
             show_install_modal: false,
             engine_prompt: None,
+            pending_engine_removal: None,
             pending_engine_install: None,
             release_notes_modal: None,
             building_src: false,
