@@ -13,7 +13,8 @@ use crate::core::events::*;
 use crate::core::state::*;
 use crate::core::types::*;
 use crate::service::auth_service::AuthService;
-use crate::service::cloud_service::CloudService;
+use crate::service::cloud_service::{normalize_url, CloudService};
+use crate::service::credential_store::{self, Keychain, SecretStore as _};
 use crate::service::dependency_service::DependencyService;
 use crate::service::git_service::GitService;
 use crate::service::plugin_service::PluginService;
@@ -1590,7 +1591,7 @@ impl EntryScreen {
         cx.notify();
     }
 
-    pub(crate) fn add_cloud_server(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn add_cloud_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let alias = self.state.input.add_server_alias_text.clone();
         let url_text = self.state.input.add_server_url_text.clone();
         let email = self.state.input.add_server_email_text.clone();
@@ -1599,7 +1600,7 @@ impl EntryScreen {
         self.state.add_server_error = None;
         cx.notify();
         let normalized_url = normalize_url(&url_text);
-        cx.spawn(async move |entity, cx| {
+        cx.spawn_in(window, async move |entity, cx| {
             let nu = normalized_url.clone();
             let em = email.clone();
             let pw = password.clone();
@@ -1607,8 +1608,7 @@ impl EntryScreen {
                 .background_executor()
                 .spawn(async move { CloudService::login(&nu, &em, &pw) })
                 .await;
-            let _ = cx.update(|cx| {
-                entity.update(cx, |this, cx| {
+            let _ = entity.update_in(cx, |this, window, cx| {
                     this.state.add_server_logging_in = false;
                     if let Some((token, username)) = result {
                         this.state.cloud_servers.push(CloudServer {
@@ -1626,13 +1626,24 @@ impl EntryScreen {
                         this.state.input.add_server_url_text.clear();
                         this.state.input.add_server_email_text.clear();
                         this.state.input.add_server_password_text.clear();
+                        let inputs = this.inputs();
+                        let fields = [
+                            inputs.add_server_alias.clone(),
+                            inputs.add_server_url.clone(),
+                            inputs.add_server_email.clone(),
+                            inputs.add_server_password.clone(),
+                        ];
+                        for field in fields {
+                            field.update(cx, |input, cx| input.set_value("", window, cx));
+                        }
                         this.state.ui.show_add_server = false;
                     } else {
-                        this.state.add_server_error =
-                            Some("Login failed. Check your credentials.".to_string());
+                        this.state.add_server_error = Some(
+                            "Login failed. Check your details. A server without HTTPS needs http:// in its URL."
+                                .to_string(),
+                        );
                     }
                     cx.notify();
-                })
             });
         })
         .detach();
@@ -1973,7 +1984,8 @@ impl EntryScreen {
 
     pub(crate) fn remove_cloud_server(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.state.cloud_servers.len() {
-            self.state.cloud_servers.remove(index);
+            let removed = self.state.cloud_servers.remove(index);
+            Keychain.delete(&removed.id);
             self.save_cloud_servers();
             if let Some(selected) = self.state.selected_cloud_server {
                 if selected == index {
@@ -2475,9 +2487,13 @@ impl EntryScreen {
         }
     }
 
-    fn save_cloud_servers(&self) {
-        if let Ok(json) = serde_json::to_string(&self.state.cloud_servers) {
-            let _ = std::fs::write(&self.state.cloud_servers_path, json);
+    fn save_cloud_servers(&mut self) {
+        if let Err(error) = credential_store::save_cloud_servers(
+            &self.state.cloud_servers_path,
+            &self.state.cloud_servers,
+            &Keychain,
+        ) {
+            self.state.cloud_error = Some(error);
         }
     }
 
@@ -3321,15 +3337,6 @@ fn native_plugin_ext() -> &'static str {
 #[cfg(target_os = "linux")]
 fn native_plugin_ext() -> &'static str {
     "so"
-}
-
-fn normalize_url(raw: &str) -> String {
-    let raw = raw.trim().trim_end_matches('/');
-    if raw.starts_with("http://") || raw.starts_with("https://") {
-        raw.to_string()
-    } else {
-        format!("http://{}", raw)
-    }
 }
 
 #[cfg(test)]

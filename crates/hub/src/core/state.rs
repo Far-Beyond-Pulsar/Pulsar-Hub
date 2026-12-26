@@ -110,7 +110,11 @@ impl InputEntities {
             add_server_email: cx
                 .new(|cx| ui::input::InputState::new(window, cx).placeholder("email@example.com")),
             add_server_password: cx
-                .new(|cx| ui::input::InputState::new(window, cx).placeholder("password")),
+                .new(|cx| {
+                    ui::input::InputState::new(window, cx)
+                        .placeholder("password")
+                        .masked(true)
+                }),
             create_project_name: cx
                 .new(|cx| ui::input::InputState::new(window, cx).placeholder("My Awesome Game")),
             create_project_description: cx.new(|cx| {
@@ -458,10 +462,10 @@ impl AppState {
         let cloud_servers_path = directories::ProjectDirs::from("com", "Pulsar", "Pulsar_Engine")
             .map(|d| d.data_dir().join("cloud_servers.json"))
             .unwrap_or_else(|| PathBuf::from("cloud_servers.json"));
-        let cloud_servers: Vec<CloudServer> = std::fs::read_to_string(&cloud_servers_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let cloud_servers = crate::service::credential_store::load_cloud_servers(
+            &cloud_servers_path,
+            &crate::service::credential_store::Keychain,
+        );
 
         let appdata = directories::ProjectDirs::from("com", "Pulsar", "Pulsar_Engine")
             .map(|d| d.data_dir().to_path_buf())

@@ -332,6 +332,9 @@ fn render_add_server_form(
     let password_input = screen.inputs().add_server_password.clone();
     let is_logging_in = screen.state.add_server_logging_in;
     let error = screen.state.add_server_error.clone();
+    let insecure =
+        crate::service::cloud_service::is_insecure(&screen.state.input.add_server_url_text)
+            && !screen.state.input.add_server_url_text.trim().is_empty();
 
     v_flex()
         .flex_1()
@@ -398,7 +401,12 @@ fn render_add_server_form(
                                 .text_color(theme.foreground)
                                 .child("Server URL"),
                         )
-                        .child(ui::input::Input::new(&url_input).w_full()),
+                        .child(ui::input::Input::new(&url_input).w_full())
+                        .when(insecure, |this| {
+                            this.child(div().text_xs().text_color(theme.warning).child(
+                                "Without HTTPS your password is sent unencrypted.",
+                            ))
+                        }),
                 )
                 .child(
                     v_flex()
@@ -422,7 +430,7 @@ fn render_add_server_form(
                                 .text_color(theme.foreground)
                                 .child("Password"),
                         )
-                        .child(ui::input::Input::new(&password_input).w_full()),
+                        .child(ui::input::Input::new(&password_input).mask_toggle().w_full()),
                 )
                 .when_some(error, |this, err| {
                     this.child(
@@ -453,8 +461,8 @@ fn render_add_server_form(
                         .w_full()
                         .disabled(is_logging_in)
                         .loading(is_logging_in)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.add_cloud_server(cx);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.add_cloud_server(window, cx);
                         })),
                 ),
         )
