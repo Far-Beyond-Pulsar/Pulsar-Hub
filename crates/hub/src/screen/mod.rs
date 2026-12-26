@@ -197,6 +197,7 @@ impl EntryScreen {
         this.state.git_auto_fetch_task = Some(Self::start_git_auto_fetch_task(cx));
         this.load_thumbnails(cx);
         this.load_home_feed(cx);
+        this.measure_engine_sizes(cx);
         this
     }
 
@@ -207,13 +208,32 @@ impl EntryScreen {
     fn load_home_feed(&mut self, cx: &mut Context<EntryScreen>) {
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
-            let slides = smol::unblock(crate::service::home_feed::load_home_feed_blocking).await;
+            use crate::service::home_feed;
+            let feed = smol::unblock(home_feed::load_home_feed_blocking).await;
             let _ = weak.update(cx, |screen, cx| {
-                screen.state.home_slides = slides;
+                screen.state.home_slides = feed.slides;
                 screen.state.home_slide_index = 0;
                 screen.state.home_feed_loading = false;
                 cx.notify();
             });
+            // The slides are up; fetch their covers side by side and show each
+            // one as it arrives.
+            for (index, url) in feed.image_urls.into_iter().enumerate() {
+                if url.is_empty() {
+                    continue;
+                }
+                let weak = weak.clone();
+                cx.spawn(async move |cx| {
+                    let image = smol::unblock(move || home_feed::load_cover_blocking(&url)).await;
+                    let _ = weak.update(cx, |screen, cx| {
+                        if let Some(slide) = screen.state.home_slides.get_mut(index) {
+                            slide.image = image;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
         })
         .detach();
     }
@@ -1105,6 +1125,63 @@ impl EntryScreen {
         )
     }
 
+    /// Scan the installed engines again, then measure them in the background.
+    pub(crate) fn reload_installed_versions(&mut self, cx: &mut Context<Self>) {
+        let mut installed = self.installed_versions();
+        // Keep the last known size on screen while it is measured again.
+        for engine in installed.iter_mut().filter(|v| v.disk_size_bytes.is_none()) {
+            engine.disk_size_bytes = self
+                .state
+                .versions
+                .installed
+                .iter()
+                .find(|old| old.metadata.install_path == engine.metadata.install_path)
+                .and_then(|old| old.disk_size_bytes);
+        }
+        self.state.versions.installed = installed;
+        self.measure_engine_sizes(cx);
+    }
+
+    /// Fill in each installed engine's size, one folder at a time, off the UI
+    /// thread. Replaces a measurement already running.
+    fn measure_engine_sizes(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<PathBuf> = self
+            .state
+            .versions
+            .installed
+            .iter()
+            .filter(|v| v.metadata.version != "src")
+            .map(|v| v.metadata.install_path.clone())
+            .collect();
+        let cancel = CancelOnDrop::default();
+        self.state.engine_size_task = Some(cx.spawn(async move |this, cx| {
+            for path in paths {
+                let flag = cancel.0.clone();
+                let measured_path = path.clone();
+                let size = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::service::installer_service::measure_install_size(
+                            &measured_path,
+                            &flag,
+                        )
+                    })
+                    .await;
+                let updated = this.update(cx, |screen, cx| {
+                    for engine in &mut screen.state.versions.installed {
+                        if engine.metadata.install_path == path {
+                            engine.disk_size_bytes = size;
+                        }
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
     /// Prompt the user for a local engine source checkout and register it as
     /// the special "src" engine version.
     pub(crate) fn prompt_add_src(&mut self, cx: &mut Context<Self>) {
@@ -1117,7 +1194,7 @@ impl EntryScreen {
                     entity.update(cx, |this, cx| {
                         this.state.src_engine_path = Some(PathBuf::from(&path_string));
                         let _ = std::fs::write(&config_path, path_string.as_bytes());
-                        this.state.versions.installed = this.installed_versions();
+                        this.reload_installed_versions(cx);
                         cx.notify();
                     });
                 });
@@ -1219,6 +1296,7 @@ impl EntryScreen {
             if let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await {
                 let parent = folder.path().to_path_buf();
                 let is_src = version.eq_ignore_ascii_case("src");
+                let _ = entity.update(cx, |this, _| this.state.engine_size_task = None);
                 let result: Result<PathBuf, String> = cx
                     .background_executor()
                     .spawn(async move {
@@ -1255,10 +1333,11 @@ impl EntryScreen {
                                         tracing::error!("Failed to update src engine path: {error}");
                                     }
                                 }
-                                this.state.versions.installed = this.installed_versions();
                             }
                             Err(error) => tracing::error!("Failed to move engine install: {error}"),
                         }
+                        // On failure too: moving stopped the size measurement.
+                        this.reload_installed_versions(cx);
                         cx.notify();
                     });
                 });
@@ -1285,6 +1364,7 @@ impl EntryScreen {
 
     pub(crate) fn close_new_project_modal(&mut self, cx: &mut Context<Self>) {
         self.state.ui.show_new_project_modal = false;
+        self.state.input.new_project_error = None;
         cx.notify();
     }
 
@@ -1321,45 +1401,56 @@ impl EntryScreen {
         .detach();
     }
 
-    pub(crate) fn create_new_project(&self, cx: &mut Context<Self>) {
-        let name = self.state.input.new_project_name_text.clone();
-        if name.is_empty() {
-            return;
-        }
-        let base_path = self
-            .state
+    /// The folder the New Project dialog will create into.
+    pub(crate) fn new_project_location(&self) -> PathBuf {
+        self.state
             .input
             .new_project_path
             .clone()
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-        let project_path = base_path.join(&name);
+            .unwrap_or_else(ProjectService::default_projects_dir)
+    }
+
+    pub(crate) fn create_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.state.input.new_project_name_text.clone();
+        if name.is_empty() || self.state.input.creating_project {
+            return;
+        }
+        self.state.input.creating_project = true;
+        self.state.input.new_project_error = None;
+        cx.notify();
+        let parent = self.new_project_location();
         let recent_projects_path = self.state.recent_projects_path.clone();
-        let n = name.clone();
-        let pp = project_path.clone();
-        cx.spawn(async move |entity, cx| {
-            let _ = cx
+        cx.spawn_in(window, async move |entity, cx| {
+            let n = name.clone();
+            let result = cx
                 .background_executor()
-                .spawn(async move {
-                    let _ = std::fs::create_dir_all(&pp);
-                    let _ = ProjectService::create_project_dirs(&pp);
-                    let _ = ProjectService::write_pulsar_toml(&pp, &n);
-                    let _ = ProjectService::init_repository(&pp);
-                })
+                .spawn(async move { ProjectService::create_project(&parent, &n) })
                 .await;
-            let pstr = project_path.to_string_lossy().to_string();
-            let project = crate::service::project_service::RecentProject {
-                name,
-                path: pstr,
-                last_opened: Some(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()),
-                is_git: true,
-            };
-            let _ = cx.update(|cx| {
-                let _ = entity.update(cx, |this, cx| {
-                    this.state.recent_projects.add_or_update(project);
-                    this.state.recent_projects.save(&recent_projects_path);
-                    cx.emit(ProjectSelected { path: project_path });
-                    cx.notify();
-                });
+            let _ = entity.update_in(cx, |this, window, cx| {
+                this.state.input.creating_project = false;
+                match result {
+                    Ok(project_path) => {
+                        let project = crate::service::project_service::RecentProject {
+                            name,
+                            path: project_path.to_string_lossy().to_string(),
+                            last_opened: Some(
+                                chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+                            ),
+                            is_git: true,
+                        };
+                        this.state.recent_projects.add_or_update(project);
+                        this.state.recent_projects.save(&recent_projects_path);
+                        this.state.input.new_project_name_text.clear();
+                        this.inputs()
+                            .new_project_name
+                            .clone()
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        this.close_new_project_modal(cx);
+                        cx.emit(ProjectSelected { path: project_path });
+                    }
+                    Err(error) => this.state.input.new_project_error = Some(error),
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -1554,6 +1645,7 @@ impl EntryScreen {
         self.state.cloud_servers[index].status = CloudServerStatus::Connecting;
         cx.notify();
         let server = self.state.cloud_servers[index].clone();
+        let server_id = server.id.clone();
         cx.spawn(async move |entity, cx| {
             let result = cx
                 .background_executor()
@@ -1563,7 +1655,7 @@ impl EntryScreen {
                 .await;
             let _ = cx.update(|cx| {
                 entity.update(cx, |this, cx| {
-                    if index < this.state.cloud_servers.len() {
+                    if let Some(index) = this.cloud_server_index(&server_id) {
                         this.state.cloud_servers[index].status = result
                             .as_ref()
                             .map(|r| r.0.clone())
@@ -1668,6 +1760,7 @@ impl EntryScreen {
 
     pub(crate) fn select_cloud_server(&mut self, index: usize, cx: &mut Context<Self>) {
         self.state.selected_cloud_server = Some(index);
+        self.state.cloud_error = None;
         self.test_cloud_server_connection(index, cx);
         cx.notify();
     }
@@ -1676,23 +1769,70 @@ impl EntryScreen {
         self.test_cloud_server_connection(index, cx);
     }
 
-    pub(crate) fn prepare_cloud_project(
+    fn cloud_server_index(&self, server_id: &str) -> Option<usize> {
+        self.state.cloud_servers.iter().position(|s| s.id == server_id)
+    }
+
+    /// The server and project at these positions, if both still exist.
+    fn cloud_target(
         &self,
         server_idx: usize,
         project_idx: usize,
-        _cx: &mut Context<Self>,
+    ) -> Option<(CloudServer, CloudProject)> {
+        let server = self.state.cloud_servers.get(server_idx)?;
+        let project = server.projects.get(project_idx)?;
+        Some((server.clone(), project.clone()))
+    }
+
+    /// Send one change for a project, then report a failure and reload the list.
+    fn run_cloud_action(
+        &mut self,
+        server_id: String,
+        project_id: String,
+        what: String,
+        action: impl FnOnce() -> Result<(), String> + Send + 'static,
+        cx: &mut Context<Self>,
     ) {
-        if server_idx >= self.state.cloud_servers.len() {
+        if !self.state.cloud_busy.insert(project_id.clone()) {
             return;
         }
-        let server = self.state.cloud_servers[server_idx].clone();
-        if project_idx >= server.projects.len() {
+        self.state.cloud_error = None;
+        cx.notify();
+        cx.spawn(async move |entity, cx| {
+            let result = cx.background_executor().spawn(async move { action() }).await;
+            let _ = cx.update(|cx| {
+                entity.update(cx, |this, cx| {
+                    this.state.cloud_busy.remove(&project_id);
+                    if let Err(error) = result {
+                        this.state.cloud_error = Some(format!("Could not {what}. {error}"));
+                    }
+                    if let Some(index) = this.cloud_server_index(&server_id) {
+                        this.refresh_cloud_server(index, cx);
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn prepare_cloud_project(
+        &mut self,
+        server_idx: usize,
+        project_idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((server, project)) = self.cloud_target(server_idx, project_idx) else {
             return;
-        }
-        let project = server.projects[project_idx].clone();
-        std::thread::spawn(move || {
-            CloudService::prepare_workspace(&server.url, &project.id, &server.auth_token)
-        });
+        };
+        let id = project.id.clone();
+        self.run_cloud_action(
+            server.id,
+            project.id,
+            format!("prepare {}", project.name),
+            move || CloudService::prepare_workspace(&server.url, &id, &server.auth_token),
+            cx,
+        );
     }
 
     pub(crate) fn open_cloud_project(
@@ -1721,61 +1861,114 @@ impl EntryScreen {
     }
 
     pub(crate) fn stop_cloud_project(
-        &self,
+        &mut self,
         server_idx: usize,
         project_idx: usize,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        if server_idx >= self.state.cloud_servers.len() {
+        let Some((server, project)) = self.cloud_target(server_idx, project_idx) else {
             return;
-        }
-        let server = self.state.cloud_servers[server_idx].clone();
-        if project_idx >= server.projects.len() {
-            return;
-        }
-        let project = server.projects[project_idx].clone();
-        std::thread::spawn(move || {
-            CloudService::stop_workspace(&server.url, &project.id, &server.auth_token)
-        });
+        };
+        let id = project.id.clone();
+        self.run_cloud_action(
+            server.id,
+            project.id,
+            format!("stop {}", project.name),
+            move || CloudService::stop_workspace(&server.url, &id, &server.auth_token),
+            cx,
+        );
     }
 
+    /// Ask before deleting; `confirm_delete_cloud_project` does the work.
     pub(crate) fn delete_cloud_project(
-        &self,
+        &mut self,
         server_idx: usize,
         project_idx: usize,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        if server_idx >= self.state.cloud_servers.len() {
+        let Some((server, project)) = self.cloud_target(server_idx, project_idx) else {
             return;
-        }
-        let server = self.state.cloud_servers[server_idx].clone();
-        if project_idx >= server.projects.len() {
-            return;
-        }
-        let project = server.projects[project_idx].clone();
-        std::thread::spawn(move || {
-            CloudService::delete_workspace(&server.url, &project.id, &server.auth_token)
+        };
+        self.state.ui.pending_cloud_delete = Some(PendingCloudDelete {
+            server_id: server.id,
+            project_id: project.id,
+            name: project.name,
         });
+        cx.notify();
     }
 
-    pub(crate) fn create_cloud_project(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_delete_cloud_project(&mut self, cx: &mut Context<Self>) {
+        self.state.ui.pending_cloud_delete = None;
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_delete_cloud_project(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.state.ui.pending_cloud_delete.take() else {
+            return;
+        };
+        cx.notify();
+        let Some(index) = self.cloud_server_index(&pending.server_id) else {
+            return;
+        };
+        let server = self.state.cloud_servers[index].clone();
+        let id = pending.project_id.clone();
+        self.run_cloud_action(
+            pending.server_id,
+            pending.project_id,
+            format!("delete {}", pending.name),
+            move || CloudService::delete_workspace(&server.url, &id, &server.auth_token),
+            cx,
+        );
+    }
+
+    pub(crate) fn create_cloud_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.state.input.create_project_name_text.clone();
-        if name.is_empty() {
+        if name.trim().is_empty() || self.state.creating_cloud_project {
             return;
         }
         let server_idx = self.state.selected_cloud_server.unwrap_or(0);
-        if server_idx >= self.state.cloud_servers.len() {
+        let Some(server) = self.state.cloud_servers.get(server_idx).cloned() else {
             return;
-        }
-        let server = self.state.cloud_servers[server_idx].clone();
+        };
         let desc = self.state.input.create_project_description_text.clone();
-        std::thread::spawn(move || {
-            CloudService::create_workspace(&server.url, &name, &desc, &server.auth_token)
-        });
-        self.state.ui.show_create_project = false;
-        self.state.input.create_project_name_text.clear();
-        self.state.input.create_project_description_text.clear();
+        self.state.creating_cloud_project = true;
+        self.state.cloud_error = None;
         cx.notify();
+        cx.spawn_in(window, async move |entity, cx| {
+            let (url, token) = (server.url.clone(), server.auth_token.clone());
+            let result = cx
+                .background_executor()
+                .spawn(async move { CloudService::create_workspace(&url, &name, &desc, &token) })
+                .await;
+            let _ = entity.update_in(cx, |this, window, cx| {
+                this.state.creating_cloud_project = false;
+                match result {
+                    Ok(()) => {
+                        this.state.ui.show_create_project = false;
+                        this.state.input.create_project_name_text.clear();
+                        this.state.input.create_project_description_text.clear();
+                        let inputs = this.inputs();
+                        let fields = [
+                            inputs.create_project_name.clone(),
+                            inputs.create_project_description.clone(),
+                        ];
+                        for field in fields {
+                            field.update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                        if let Some(index) = this.cloud_server_index(&server.id) {
+                            this.refresh_cloud_server(index, cx);
+                        }
+                    }
+                    // The form stays open so nothing typed is lost.
+                    Err(error) => {
+                        this.state.cloud_error =
+                            Some(format!("Could not create the project. {error}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn remove_cloud_server(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -2334,7 +2527,7 @@ impl EntryScreen {
     }
 
     pub(crate) fn refresh_versions(&mut self, cx: &mut Context<Self>) {
-        self.state.versions.installed = self.installed_versions();
+        self.reload_installed_versions(cx);
         self.state.versions.fetching = true;
         self.state.versions.loading_more = false;
         for src in &mut self.state.versions.channel_sources {
@@ -2905,7 +3098,7 @@ impl EntryScreen {
                             crate::service::installer_service::VersionInstallState::Complete {
                                 version: tag.clone(),
                             };
-                        this.state.versions.installed = this.installed_versions();
+                        this.reload_installed_versions(cx);
                         if this.state.ui.setup_flow.as_ref().is_some_and(|flow| {
                             flow.page == crate::core::types::SetupPage::Engine
                         }) {
@@ -2956,7 +3149,7 @@ impl EntryScreen {
                                         crate::service::installer_service::VersionInstallState::Complete {
                                             version: tag,
                                         };
-                                    this.state.versions.installed = this.installed_versions();
+                                    this.reload_installed_versions(cx);
                                 }
                                 Err(e) => {
                                     this.state.versions.install_state =
@@ -3040,7 +3233,7 @@ impl EntryScreen {
                 _ => {
                     self.state.src_engine_path = None;
                     self.state.ui.pending_engine_removal = None;
-                    self.state.versions.installed = self.installed_versions();
+                    self.reload_installed_versions(cx);
                 }
             }
             cx.notify();
@@ -3049,6 +3242,7 @@ impl EntryScreen {
         pending.removing = true;
         pending.error = None;
         let path = pending.path.clone();
+        self.state.engine_size_task = None;
         cx.notify();
         cx.spawn(async move |entity, cx| {
             let result = cx
@@ -3066,7 +3260,7 @@ impl EntryScreen {
                             }
                         }
                     }
-                    this.state.versions.installed = this.installed_versions();
+                    this.reload_installed_versions(cx);
                     cx.notify();
                 });
             });
@@ -3104,6 +3298,17 @@ impl EventEmitter<ProjectSelected> for EntryScreen {}
 impl EventEmitter<GitManagerRequested> for EntryScreen {}
 impl EventEmitter<SettingsRequested> for EntryScreen {}
 impl EventEmitter<FabSearchRequested> for EntryScreen {}
+
+/// Sets its flag when dropped, so background work stops with the task that
+/// started it.
+#[derive(Default)]
+struct CancelOnDrop(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 #[cfg(target_os = "windows")]
 fn native_plugin_ext() -> &'static str {

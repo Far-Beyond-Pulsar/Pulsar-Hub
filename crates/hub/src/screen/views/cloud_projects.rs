@@ -477,6 +477,7 @@ fn render_server_detail(
     };
     let projects = server.projects.clone();
     let has_projects = !projects.is_empty();
+    let error = screen.state.cloud_error.clone();
 
     v_flex()
         .flex_1()
@@ -544,6 +545,16 @@ fn render_server_detail(
                         })),
                 ),
         )
+        .when_some(error, |this, error| {
+            this.child(
+                div()
+                    .px_8()
+                    .pb_3()
+                    .text_sm()
+                    .text_color(theme.danger)
+                    .child(error),
+            )
+        })
         .when(!has_projects, |this| {
             this.child(
                 v_flex()
@@ -608,6 +619,7 @@ fn render_project_card(
     project: CloudProject,
     cx: &mut Context<EntryScreen>,
 ) -> impl IntoElement {
+    let busy = screen.state.cloud_busy.contains(&project.id);
     let theme = cx.theme();
     let id = project.id;
     let open_id = id.clone();
@@ -782,11 +794,13 @@ fn render_project_card(
                                 .compact()
                                 .label("Prepare")
                                 .ghost()
-                                .disabled(matches!(
-                                    project.status,
-                                    CloudProjectStatus::Preparing
-                                        | CloudProjectStatus::Running { .. }
-                                ))
+                                .disabled(
+                                    busy || matches!(
+                                        project.status,
+                                        CloudProjectStatus::Preparing
+                                            | CloudProjectStatus::Running { .. }
+                                    ),
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(proj_idx) =
                                         this.state.cloud_servers.get(server_idx).and_then(|s| {
@@ -802,10 +816,12 @@ fn render_project_card(
                                 .compact()
                                 .label("Stop")
                                 .ghost()
-                                .disabled(!matches!(
-                                    project.status,
-                                    CloudProjectStatus::Running { .. }
-                                ))
+                                .disabled(
+                                    busy || !matches!(
+                                        project.status,
+                                        CloudProjectStatus::Running { .. }
+                                    ),
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(proj_idx) =
                                         this.state.cloud_servers.get(server_idx).and_then(|s| {
@@ -822,6 +838,8 @@ fn render_project_card(
                                 .ghost()
                                 .icon(IconName::Trash)
                                 .tooltip("Delete project")
+                                .disabled(busy)
+                                .loading(busy)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(proj_idx) =
                                         this.state.cloud_servers.get(server_idx).and_then(|s| {
@@ -845,6 +863,8 @@ fn render_create_project_form(
     let server_alias = screen.state.cloud_servers[server_idx].alias.clone();
     let name_input = screen.inputs().create_project_name.clone();
     let desc_input = screen.inputs().create_project_description.clone();
+    let creating = screen.state.creating_cloud_project;
+    let error = screen.state.cloud_error.clone();
 
     v_flex()
         .flex_1()
@@ -914,13 +934,18 @@ fn render_create_project_form(
                         )
                         .child(ui::input::Input::new(&desc_input).w_full()),
                 )
+                .when_some(error, |this, error| {
+                    this.child(div().text_sm().text_color(theme.danger).child(error))
+                })
                 .child(
                     Button::new("create-cloud-project-btn")
                         .label("Create Project")
                         .primary()
                         .w_full()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.create_cloud_project(cx);
+                        .disabled(creating)
+                        .loading(creating)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.create_cloud_project(window, cx);
                         })),
                 ),
         )

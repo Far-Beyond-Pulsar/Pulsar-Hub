@@ -127,7 +127,10 @@ fn render_installed_grid(
                         .children(installed.iter().enumerate().map(|(idx, ver)| {
                     let version = ver.metadata.version.clone();
                     let date = ver.metadata.install_date.clone();
-                    let size = format_bytes(ver.disk_size_bytes);
+                    let size = ver
+                        .disk_size_bytes
+                        .map(format_bytes)
+                        .unwrap_or_else(|| "Calculating\u{2026}".to_string());
                     let path = ver.metadata.install_path.clone();
                     let is_src = version.eq_ignore_ascii_case("src");
                     let menu_weak = cx.entity().downgrade();

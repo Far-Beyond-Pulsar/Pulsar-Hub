@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -17,7 +18,9 @@ pub struct PulsarInstallMetadata {
 #[derive(Debug, Clone)]
 pub struct InstalledVersion {
     pub metadata: PulsarInstallMetadata,
-    pub disk_size_bytes: u64,
+    /// `None` until measured: walking an install takes too long to do while
+    /// scanning ([`measure_install_size`]).
+    pub disk_size_bytes: Option<u64>,
     pub update_available: bool,
 }
 
@@ -196,7 +199,8 @@ pub fn installed_versions_with_src(src: Option<&std::path::Path>) -> Vec<Install
                 install_date: chrono::Utc::now().to_rfc3339(),
                 install_path: src.to_path_buf(),
             },
-            disk_size_bytes: 0,
+            // A source checkout is not measured.
+            disk_size_bytes: Some(0),
             update_available: false,
         });
         versions.sort_by(|a, b| b.metadata.install_date.cmp(&a.metadata.install_date));
@@ -387,10 +391,9 @@ fn try_load_from_dir(dir: &Path) -> Option<InstalledVersion> {
             install_path: dir.to_path_buf(),
         }
     };
-    let disk_size_bytes = dir_size(dir);
     Some(InstalledVersion {
         metadata,
-        disk_size_bytes,
+        disk_size_bytes: None,
         update_available: false,
     })
 }
@@ -1932,14 +1935,18 @@ fn label_of(os: &str, arch: &str) -> String {
     format!("{os} {arch}")
 }
 
-fn dir_size(path: &Path) -> u64 {
-    WalkDir::new(path)
+/// The total size of the files under `path`, or `None` once `cancel` is set.
+/// Slow for a full install: call it off the UI thread.
+pub fn measure_install_size(path: &Path, cancel: &AtomicBool) -> Option<u64> {
+    let size = WalkDir::new(path)
         .into_iter()
+        .take_while(|_| !cancel.load(Ordering::Relaxed))
         .filter_map(|e| e.ok())
         .filter_map(|e| e.metadata().ok())
         .filter(|m| m.is_file())
         .map(|m| m.len())
-        .sum()
+        .sum();
+    (!cancel.load(Ordering::Relaxed)).then_some(size)
 }
 
 fn canonical_or_same(path: &Path) -> PathBuf {
@@ -2048,5 +2055,22 @@ mod install_layout_tests {
         let plist = std::fs::read_to_string(app_info).unwrap();
         assert!(plist.contains("Pulsar 0.3.2"));
         assert!(plist.contains("com.far-beyond-pulsar.engine.v0_3_2"));
+    }
+}
+
+#[cfg(test)]
+mod install_size_tests {
+    use super::*;
+
+    #[test]
+    fn adds_up_nested_files_and_stops_when_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("a"), [0u8; 3]).unwrap();
+        std::fs::write(dir.path().join("sub").join("b"), [0u8; 4]).unwrap();
+        let cancel = AtomicBool::new(false);
+        assert_eq!(measure_install_size(dir.path(), &cancel), Some(7));
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(measure_install_size(dir.path(), &cancel), None);
     }
 }

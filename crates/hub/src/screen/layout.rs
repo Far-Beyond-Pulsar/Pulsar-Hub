@@ -182,6 +182,11 @@ pub fn render_layout(
                 crate::screen::views::confirm_modals::render_remove_engine_modal(screen, cx),
             )
         })
+        .when(screen.state.ui.pending_cloud_delete.is_some(), |this| {
+            this.child(
+                crate::screen::views::confirm_modals::render_delete_cloud_project_modal(screen, cx),
+            )
+        })
         .when(
             view == EntryScreenView::Versions && screen.state.ui.show_install_modal,
             |this| {
