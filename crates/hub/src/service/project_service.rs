@@ -59,18 +59,78 @@ impl ProjectService {
 
     /// Create a clean Pulsar.toml for a project
     pub fn write_pulsar_toml(path: &Path, name: &str) -> Result<(), std::io::Error> {
+        // `toml::Value` quotes and escapes the name.
         let content = format!(
             r#"[project]
-name = "{}"
+name = {}
 version = "0.1.0"
 engine_version = "0.1.23"
 
 [settings]
 default_scene = "scenes/main.scene"
 "#,
-            name
+            toml::Value::String(name.to_string())
         );
         std::fs::write(path.join("Pulsar.toml"), content)
+    }
+
+    /// Where new projects go when no location is chosen.
+    pub fn default_projects_dir() -> PathBuf {
+        directories::UserDirs::new()
+            .map(|dirs| {
+                dirs.document_dir()
+                    .unwrap_or_else(|| dirs.home_dir())
+                    .join("Pulsar Projects")
+            })
+            .unwrap_or_else(|| PathBuf::from("Pulsar Projects"))
+    }
+
+    /// The folder a new project called `name` would be created in, or why it
+    /// cannot be. Never accepts a folder that already holds something.
+    pub fn check_new_project(parent: &Path, name: &str) -> Result<PathBuf, String> {
+        if name.trim().is_empty() {
+            return Err("Enter a project name.".into());
+        }
+        if name != name.trim() || name.ends_with('.') {
+            return Err("The name cannot start or end with a space, or end with a dot.".into());
+        }
+        if name == "." || name.contains(|c: char| c.is_control() || r#"<>:"/\\|?*"#.contains(c)) {
+            return Err(r#"The name cannot contain < > : " / \ | ? * characters."#.into());
+        }
+        // Windows device names, with or without an extension.
+        let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+        let numbered = stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.ends_with(|c: char| c.is_ascii_digit());
+        if numbered || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+            return Err(format!("\u{201c}{name}\u{201d} is a reserved name."));
+        }
+        let path = parent.join(name);
+        if path.is_file() {
+            return Err(format!("A file already exists at {}.", path.display()));
+        }
+        if path.is_dir() {
+            let mut entries = std::fs::read_dir(&path)
+                .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+            if entries.next().is_some() {
+                return Err(format!(
+                    "{} already exists and is not empty.",
+                    path.display()
+                ));
+            }
+        }
+        Ok(path)
+    }
+
+    /// Create a new project folder with its manifest, directories and repository.
+    pub fn create_project(parent: &Path, name: &str) -> Result<PathBuf, String> {
+        let path = Self::check_new_project(parent, name)?;
+        let failed = |what: &str, e: &dyn std::fmt::Display| format!("Could not {what}: {e}");
+        std::fs::create_dir_all(&path).map_err(|e| failed("create the project folder", &e))?;
+        Self::create_project_dirs(&path).map_err(|e| failed("create the project folders", &e))?;
+        Self::write_pulsar_toml(&path, name).map_err(|e| failed("write Pulsar.toml", &e))?;
+        Self::init_repository(&path).map_err(|e| failed("initialize Git", &e))?;
+        Ok(path)
     }
 
     /// Create the standard directory structure for a new project
@@ -135,5 +195,46 @@ default_scene = "scenes/main.scene"
             }
         }
         (None, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProjectService;
+
+    #[test]
+    fn creates_a_project_whose_manifest_keeps_the_name() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = ProjectService::create_project(parent.path(), "My Game 'two'").unwrap();
+        let manifest = std::fs::read_to_string(path.join("Pulsar.toml")).unwrap();
+        let parsed: toml::Value = toml::from_str(&manifest).unwrap();
+        assert_eq!(parsed["project"]["name"].as_str(), Some("My Game 'two'"));
+        assert!(path.join("assets").is_dir() && path.join(".git").is_dir());
+    }
+
+    #[test]
+    fn refuses_to_write_into_a_folder_with_content() {
+        let parent = tempfile::tempdir().unwrap();
+        let existing = parent.path().join("game");
+        std::fs::create_dir(&existing).unwrap();
+        std::fs::write(existing.join("Pulsar.toml"), "mine").unwrap();
+        assert!(ProjectService::create_project(parent.path(), "game").is_err());
+        let kept = std::fs::read_to_string(existing.join("Pulsar.toml")).unwrap();
+        assert_eq!(kept, "mine");
+    }
+
+    #[test]
+    fn rejects_names_that_escape_or_break_the_folder() {
+        let parent = tempfile::tempdir().unwrap();
+        for name in [
+            "", "  ", ".", "..", "../x", r"..\x", "a/b", "c:", "say \"hi\"", "end.", " pad", "CON",
+            "com1.txt",
+        ] {
+            assert!(
+                ProjectService::check_new_project(parent.path(), name).is_err(),
+                "{name:?} was accepted"
+            );
+        }
+        assert!(ProjectService::check_new_project(parent.path(), "console").is_ok());
     }
 }

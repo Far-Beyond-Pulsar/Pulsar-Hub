@@ -1364,6 +1364,7 @@ impl EntryScreen {
 
     pub(crate) fn close_new_project_modal(&mut self, cx: &mut Context<Self>) {
         self.state.ui.show_new_project_modal = false;
+        self.state.input.new_project_error = None;
         cx.notify();
     }
 
@@ -1400,45 +1401,56 @@ impl EntryScreen {
         .detach();
     }
 
-    pub(crate) fn create_new_project(&self, cx: &mut Context<Self>) {
-        let name = self.state.input.new_project_name_text.clone();
-        if name.is_empty() {
-            return;
-        }
-        let base_path = self
-            .state
+    /// The folder the New Project dialog will create into.
+    pub(crate) fn new_project_location(&self) -> PathBuf {
+        self.state
             .input
             .new_project_path
             .clone()
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-        let project_path = base_path.join(&name);
+            .unwrap_or_else(ProjectService::default_projects_dir)
+    }
+
+    pub(crate) fn create_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.state.input.new_project_name_text.clone();
+        if name.is_empty() || self.state.input.creating_project {
+            return;
+        }
+        self.state.input.creating_project = true;
+        self.state.input.new_project_error = None;
+        cx.notify();
+        let parent = self.new_project_location();
         let recent_projects_path = self.state.recent_projects_path.clone();
-        let n = name.clone();
-        let pp = project_path.clone();
-        cx.spawn(async move |entity, cx| {
-            let _ = cx
+        cx.spawn_in(window, async move |entity, cx| {
+            let n = name.clone();
+            let result = cx
                 .background_executor()
-                .spawn(async move {
-                    let _ = std::fs::create_dir_all(&pp);
-                    let _ = ProjectService::create_project_dirs(&pp);
-                    let _ = ProjectService::write_pulsar_toml(&pp, &n);
-                    let _ = ProjectService::init_repository(&pp);
-                })
+                .spawn(async move { ProjectService::create_project(&parent, &n) })
                 .await;
-            let pstr = project_path.to_string_lossy().to_string();
-            let project = crate::service::project_service::RecentProject {
-                name,
-                path: pstr,
-                last_opened: Some(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()),
-                is_git: true,
-            };
-            let _ = cx.update(|cx| {
-                let _ = entity.update(cx, |this, cx| {
-                    this.state.recent_projects.add_or_update(project);
-                    this.state.recent_projects.save(&recent_projects_path);
-                    cx.emit(ProjectSelected { path: project_path });
-                    cx.notify();
-                });
+            let _ = entity.update_in(cx, |this, window, cx| {
+                this.state.input.creating_project = false;
+                match result {
+                    Ok(project_path) => {
+                        let project = crate::service::project_service::RecentProject {
+                            name,
+                            path: project_path.to_string_lossy().to_string(),
+                            last_opened: Some(
+                                chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+                            ),
+                            is_git: true,
+                        };
+                        this.state.recent_projects.add_or_update(project);
+                        this.state.recent_projects.save(&recent_projects_path);
+                        this.state.input.new_project_name_text.clear();
+                        this.inputs()
+                            .new_project_name
+                            .clone()
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        this.close_new_project_modal(cx);
+                        cx.emit(ProjectSelected { path: project_path });
+                    }
+                    Err(error) => this.state.input.new_project_error = Some(error),
+                }
+                cx.notify();
             });
         })
         .detach();
