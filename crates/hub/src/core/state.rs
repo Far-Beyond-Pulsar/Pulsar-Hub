@@ -28,6 +28,7 @@ pub struct UiState {
     pub show_create_project: bool,
     pub show_install_modal: bool,
     pub engine_prompt: Option<crate::core::types::EnginePrompt>,
+    pub pending_cloud_delete: Option<crate::core::types::PendingCloudDelete>,
     pub pending_engine_install: Option<String>,
     pub release_notes_modal: Option<crate::core::types::ReleaseNotesModal>,
     /// True while the "src" engine is being compiled from a local source checkout.
@@ -58,6 +59,7 @@ impl UiState {
             show_create_project: false,
             show_install_modal: false,
             engine_prompt: None,
+            pending_cloud_delete: None,
             pending_engine_install: None,
             release_notes_modal: None,
             building_src: false,
@@ -379,6 +381,11 @@ pub struct AppState {
     pub cloud_servers_path: PathBuf,
     pub add_server_logging_in: bool,
     pub add_server_error: Option<String>,
+    /// The last cloud action that failed, shown on the Cloud Projects page.
+    pub cloud_error: Option<String>,
+    /// Ids of cloud projects with a request in flight.
+    pub cloud_busy: std::collections::HashSet<String>,
+    pub creating_cloud_project: bool,
 
     pub auth: AuthState,
     pub theme_picker: gpui::Entity<ui_shell::ThemePicker>,
@@ -517,6 +524,9 @@ impl AppState {
             cloud_servers_path,
             add_server_logging_in: false,
             add_server_error: None,
+            cloud_error: None,
+            cloud_busy: Default::default(),
+            creating_cloud_project: false,
             auth: AuthState::new(cx),
             theme_picker: cx.new(|cx| ui_shell::ThemePicker::new(window, cx)),
             friends_screen: cx.new(|cx| ui_friends::FriendsScreen::new_without_invite(window, cx)),
