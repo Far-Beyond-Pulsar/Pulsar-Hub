@@ -535,3 +535,11 @@ pub enum SetupPage {
 pub struct SetupFlow {
     pub page: SetupPage,
 }
+
+/// A cloud project deletion waiting for the user to confirm it.
+#[derive(Clone, Debug)]
+pub struct PendingCloudDelete {
+    pub server_id: String,
+    pub project_id: String,
+    pub name: String,
+}

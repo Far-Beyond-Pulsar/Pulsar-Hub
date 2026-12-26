@@ -1554,6 +1554,7 @@ impl EntryScreen {
         self.state.cloud_servers[index].status = CloudServerStatus::Connecting;
         cx.notify();
         let server = self.state.cloud_servers[index].clone();
+        let server_id = server.id.clone();
         cx.spawn(async move |entity, cx| {
             let result = cx
                 .background_executor()
@@ -1563,7 +1564,7 @@ impl EntryScreen {
                 .await;
             let _ = cx.update(|cx| {
                 entity.update(cx, |this, cx| {
-                    if index < this.state.cloud_servers.len() {
+                    if let Some(index) = this.cloud_server_index(&server_id) {
                         this.state.cloud_servers[index].status = result
                             .as_ref()
                             .map(|r| r.0.clone())
@@ -1668,6 +1669,7 @@ impl EntryScreen {
 
     pub(crate) fn select_cloud_server(&mut self, index: usize, cx: &mut Context<Self>) {
         self.state.selected_cloud_server = Some(index);
+        self.state.cloud_error = None;
         self.test_cloud_server_connection(index, cx);
         cx.notify();
     }
@@ -1676,23 +1678,70 @@ impl EntryScreen {
         self.test_cloud_server_connection(index, cx);
     }
 
-    pub(crate) fn prepare_cloud_project(
+    fn cloud_server_index(&self, server_id: &str) -> Option<usize> {
+        self.state.cloud_servers.iter().position(|s| s.id == server_id)
+    }
+
+    /// The server and project at these positions, if both still exist.
+    fn cloud_target(
         &self,
         server_idx: usize,
         project_idx: usize,
-        _cx: &mut Context<Self>,
+    ) -> Option<(CloudServer, CloudProject)> {
+        let server = self.state.cloud_servers.get(server_idx)?;
+        let project = server.projects.get(project_idx)?;
+        Some((server.clone(), project.clone()))
+    }
+
+    /// Send one change for a project, then report a failure and reload the list.
+    fn run_cloud_action(
+        &mut self,
+        server_id: String,
+        project_id: String,
+        what: String,
+        action: impl FnOnce() -> Result<(), String> + Send + 'static,
+        cx: &mut Context<Self>,
     ) {
-        if server_idx >= self.state.cloud_servers.len() {
+        if !self.state.cloud_busy.insert(project_id.clone()) {
             return;
         }
-        let server = self.state.cloud_servers[server_idx].clone();
-        if project_idx >= server.projects.len() {
+        self.state.cloud_error = None;
+        cx.notify();
+        cx.spawn(async move |entity, cx| {
+            let result = cx.background_executor().spawn(async move { action() }).await;
+            let _ = cx.update(|cx| {
+                entity.update(cx, |this, cx| {
+                    this.state.cloud_busy.remove(&project_id);
+                    if let Err(error) = result {
+                        this.state.cloud_error = Some(format!("Could not {what}. {error}"));
+                    }
+                    if let Some(index) = this.cloud_server_index(&server_id) {
+                        this.refresh_cloud_server(index, cx);
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn prepare_cloud_project(
+        &mut self,
+        server_idx: usize,
+        project_idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((server, project)) = self.cloud_target(server_idx, project_idx) else {
             return;
-        }
-        let project = server.projects[project_idx].clone();
-        std::thread::spawn(move || {
-            CloudService::prepare_workspace(&server.url, &project.id, &server.auth_token)
-        });
+        };
+        let id = project.id.clone();
+        self.run_cloud_action(
+            server.id,
+            project.id,
+            format!("prepare {}", project.name),
+            move || CloudService::prepare_workspace(&server.url, &id, &server.auth_token),
+            cx,
+        );
     }
 
     pub(crate) fn open_cloud_project(
@@ -1721,61 +1770,114 @@ impl EntryScreen {
     }
 
     pub(crate) fn stop_cloud_project(
-        &self,
+        &mut self,
         server_idx: usize,
         project_idx: usize,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        if server_idx >= self.state.cloud_servers.len() {
+        let Some((server, project)) = self.cloud_target(server_idx, project_idx) else {
             return;
-        }
-        let server = self.state.cloud_servers[server_idx].clone();
-        if project_idx >= server.projects.len() {
-            return;
-        }
-        let project = server.projects[project_idx].clone();
-        std::thread::spawn(move || {
-            CloudService::stop_workspace(&server.url, &project.id, &server.auth_token)
-        });
+        };
+        let id = project.id.clone();
+        self.run_cloud_action(
+            server.id,
+            project.id,
+            format!("stop {}", project.name),
+            move || CloudService::stop_workspace(&server.url, &id, &server.auth_token),
+            cx,
+        );
     }
 
+    /// Ask before deleting; `confirm_delete_cloud_project` does the work.
     pub(crate) fn delete_cloud_project(
-        &self,
+        &mut self,
         server_idx: usize,
         project_idx: usize,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        if server_idx >= self.state.cloud_servers.len() {
+        let Some((server, project)) = self.cloud_target(server_idx, project_idx) else {
             return;
-        }
-        let server = self.state.cloud_servers[server_idx].clone();
-        if project_idx >= server.projects.len() {
-            return;
-        }
-        let project = server.projects[project_idx].clone();
-        std::thread::spawn(move || {
-            CloudService::delete_workspace(&server.url, &project.id, &server.auth_token)
+        };
+        self.state.ui.pending_cloud_delete = Some(PendingCloudDelete {
+            server_id: server.id,
+            project_id: project.id,
+            name: project.name,
         });
+        cx.notify();
     }
 
-    pub(crate) fn create_cloud_project(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_delete_cloud_project(&mut self, cx: &mut Context<Self>) {
+        self.state.ui.pending_cloud_delete = None;
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_delete_cloud_project(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.state.ui.pending_cloud_delete.take() else {
+            return;
+        };
+        cx.notify();
+        let Some(index) = self.cloud_server_index(&pending.server_id) else {
+            return;
+        };
+        let server = self.state.cloud_servers[index].clone();
+        let id = pending.project_id.clone();
+        self.run_cloud_action(
+            pending.server_id,
+            pending.project_id,
+            format!("delete {}", pending.name),
+            move || CloudService::delete_workspace(&server.url, &id, &server.auth_token),
+            cx,
+        );
+    }
+
+    pub(crate) fn create_cloud_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.state.input.create_project_name_text.clone();
-        if name.is_empty() {
+        if name.trim().is_empty() || self.state.creating_cloud_project {
             return;
         }
         let server_idx = self.state.selected_cloud_server.unwrap_or(0);
-        if server_idx >= self.state.cloud_servers.len() {
+        let Some(server) = self.state.cloud_servers.get(server_idx).cloned() else {
             return;
-        }
-        let server = self.state.cloud_servers[server_idx].clone();
+        };
         let desc = self.state.input.create_project_description_text.clone();
-        std::thread::spawn(move || {
-            CloudService::create_workspace(&server.url, &name, &desc, &server.auth_token)
-        });
-        self.state.ui.show_create_project = false;
-        self.state.input.create_project_name_text.clear();
-        self.state.input.create_project_description_text.clear();
+        self.state.creating_cloud_project = true;
+        self.state.cloud_error = None;
         cx.notify();
+        cx.spawn_in(window, async move |entity, cx| {
+            let (url, token) = (server.url.clone(), server.auth_token.clone());
+            let result = cx
+                .background_executor()
+                .spawn(async move { CloudService::create_workspace(&url, &name, &desc, &token) })
+                .await;
+            let _ = entity.update_in(cx, |this, window, cx| {
+                this.state.creating_cloud_project = false;
+                match result {
+                    Ok(()) => {
+                        this.state.ui.show_create_project = false;
+                        this.state.input.create_project_name_text.clear();
+                        this.state.input.create_project_description_text.clear();
+                        let inputs = this.inputs();
+                        let fields = [
+                            inputs.create_project_name.clone(),
+                            inputs.create_project_description.clone(),
+                        ];
+                        for field in fields {
+                            field.update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                        if let Some(index) = this.cloud_server_index(&server.id) {
+                            this.refresh_cloud_server(index, cx);
+                        }
+                    }
+                    // The form stays open so nothing typed is lost.
+                    Err(error) => {
+                        this.state.cloud_error =
+                            Some(format!("Could not create the project. {error}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn remove_cloud_server(&mut self, index: usize, cx: &mut Context<Self>) {
