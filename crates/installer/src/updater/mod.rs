@@ -143,9 +143,11 @@ pub async fn check_and_update() -> Result<bool> {
         update_chain.total_download_bytes
     );
 
+    let running_binary =
+        std::env::current_exe().context("failed to get current executable path")?;
     let downloader = downloader::UpdateDownloader::new(client);
     let new_binary_path = downloader
-        .apply_chain(&update_chain, platform_info)
+        .apply_chain(&update_chain, platform_info, &running_binary)
         .await
         .context("failed to apply update chain")?;
 
