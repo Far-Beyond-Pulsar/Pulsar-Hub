@@ -163,6 +163,7 @@ impl InputEntities {
                     let _ = s3.update(cx, |this, cx| {
                         this.state.input.new_project_name_text =
                             this.inputs().new_project_name.read(cx).text().to_string();
+                        this.state.input.new_project_error = None;
                         cx.notify();
                     });
                 }
@@ -288,6 +289,8 @@ pub struct InputValues {
     pub git_upstream_url_text: String,
     pub new_project_name_text: String,
     pub new_project_path: Option<PathBuf>,
+    pub new_project_error: Option<String>,
+    pub creating_project: bool,
     pub add_server_alias_text: String,
     pub add_server_url_text: String,
     pub add_server_email_text: String,
@@ -304,6 +307,8 @@ impl InputValues {
             git_upstream_url_text: String::new(),
             new_project_name_text: String::new(),
             new_project_path: None,
+            new_project_error: None,
+            creating_project: false,
             add_server_alias_text: String::new(),
             add_server_url_text: String::new(),
             add_server_email_text: String::new(),
