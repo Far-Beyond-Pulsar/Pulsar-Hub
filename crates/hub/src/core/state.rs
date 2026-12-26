@@ -421,6 +421,8 @@ pub struct AppState {
     pub template_thumbnail_queue: VecDeque<Template>,
 
     pub versions: crate::core::types::VersionState,
+    /// Measures installed engines in the background; dropping it cancels.
+    pub(crate) engine_size_task: Option<Task<()>>,
     /// Per-project disk usage for the Storage page.
     pub storage: StorageState,
     pub download_manager_view: Entity<crate::screen::views::download_manager::DownloadManagerView>,
@@ -545,6 +547,7 @@ impl AppState {
             template_thumbnails: HashMap::new(),
             template_thumbnail_inflight: 0,
             template_thumbnail_queue: VecDeque::new(),
+            engine_size_task: None,
             versions: crate::core::types::VersionState {
                 installed: installed_versions,
                 ..Default::default()
