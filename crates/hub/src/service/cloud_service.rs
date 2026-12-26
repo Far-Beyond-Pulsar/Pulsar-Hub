@@ -3,13 +3,30 @@ use std::path::PathBuf;
 use crate::core::types::*;
 use pulsar_studio_client::MultiuserClient;
 
-fn normalize_url(raw: &str) -> String {
+/// A server URL as typed, with `https://` added when no scheme is given. This
+/// computer's own addresses get `http://`: nothing crosses the network.
+pub fn normalize_url(raw: &str) -> String {
     let raw = raw.trim().trim_end_matches('/');
     if raw.starts_with("http://") || raw.starts_with("https://") {
-        raw.to_string()
-    } else {
-        format!("http://{}", raw)
+        return raw.to_string();
     }
+    let authority = raw.split('/').next().unwrap_or(raw);
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
+        _ => authority,
+    };
+    if matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        format!("http://{raw}")
+    } else {
+        format!("https://{raw}")
+    }
+}
+
+/// Whether signing in to `url` would send the password unencrypted over a network.
+pub fn is_insecure(url: &str) -> bool {
+    let normalized = normalize_url(url);
+    normalized.starts_with("http://")
+        && normalized != normalize_url(normalized.trim_start_matches("http://"))
 }
 
 /// Async (blocking) functions to interact with Pulsar Host servers
@@ -337,5 +354,28 @@ impl CloudService {
             }
         });
         virtual_path
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_insecure, normalize_url};
+
+    #[test]
+    fn a_url_without_a_scheme_is_https_unless_local() {
+        assert_eq!(normalize_url(" host.example.com/ "), "https://host.example.com");
+        assert_eq!(normalize_url("192.168.1.5:8080"), "https://192.168.1.5:8080");
+        assert_eq!(normalize_url("localhost:8080"), "http://localhost:8080");
+        assert_eq!(normalize_url("127.0.0.1"), "http://127.0.0.1");
+        assert_eq!(normalize_url("localhost.evil.com"), "https://localhost.evil.com");
+        assert_eq!(normalize_url("http://host"), "http://host");
+    }
+
+    #[test]
+    fn warns_only_for_plain_http_over_the_network() {
+        assert!(is_insecure("http://host.example.com"));
+        assert!(!is_insecure("http://localhost:8080"));
+        assert!(!is_insecure("https://host.example.com"));
+        assert!(!is_insecure("host.example.com"));
     }
 }

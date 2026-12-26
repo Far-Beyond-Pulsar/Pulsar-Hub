@@ -1,5 +1,6 @@
 pub mod auth_service;
 pub mod cloud_service;
+pub mod credential_store;
 pub mod dependency_service;
 pub mod download;
 pub mod engine_package;

@@ -47,6 +47,14 @@ open.workspace = true
 parking_lot.workspace = true
 rfd.workspace = true
 smallvec.workspace = true
+# Without a platform feature keyring only keeps secrets in memory.
+keyring = { workspace = true, features = [
+    "windows-native",
+    "apple-native",
+    "async-secret-service",
+    "tokio",
+    "crypto-rust",
+] }
 tracing.workspace = true
 which = "8.0"
 uuid = { version = "1.4", features = ["v4"] }
