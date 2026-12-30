@@ -1429,7 +1429,9 @@ impl EntryScreen {
             let n = name.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { ProjectService::create_project(&parent, &n, engine.as_deref()) })
+                .spawn(
+                    async move { ProjectService::create_project(&parent, &n, engine.as_deref()) },
+                )
                 .await;
             let _ = entity.update_in(cx, |this, window, cx| {
                 this.state.input.creating_project = false;
