@@ -283,4 +283,36 @@ mod tests {
         let issuer = STANDARD.decode(FULCIO_INTERMEDIATE).unwrap();
         assert!(Certificate::from_der(&issuer).is_ok());
     }
+
+    // The signature of the real v0.3.3 release and its entry in Rekor.
+    const SUMS: &[u8] = include_bytes!("testdata/SHA256SUMS");
+    const SIGNATURE: &str = include_str!("testdata/SHA256SUMS.sig");
+
+    fn entry() -> LogEntry {
+        let entries: std::collections::HashMap<String, LogEntry> =
+            serde_json::from_str(include_str!("testdata/entry.json")).unwrap();
+        entries.into_values().next().unwrap()
+    }
+
+    #[test]
+    fn a_real_release_signature_is_accepted() {
+        verify_entry(SUMS, SIGNATURE, &entry()).unwrap();
+    }
+
+    #[test]
+    fn a_changed_checksum_list_is_refused() {
+        let mut changed = SUMS.to_vec();
+        changed[0] ^= 1;
+        assert!(verify_entry(&changed, SIGNATURE, &entry()).is_err());
+    }
+
+    #[test]
+    fn an_entry_the_log_did_not_sign_is_refused() {
+        let mut moved = entry();
+        moved.integrated_time += 3600;
+        assert_eq!(
+            verify_entry(SUMS, SIGNATURE, &moved).unwrap_err(),
+            "the log did not sign this entry"
+        );
+    }
 }
