@@ -3019,13 +3019,24 @@ impl EntryScreen {
         let Some(asset) = crate::service::installer_service::find_platform_asset(&release) else {
             return;
         };
-        let url = asset.browser_download_url.clone();
-        let digest = asset.digest.clone();
+        let asset = asset.clone();
         let dest = crate::service::installer_service::version_install_path(&tag);
         let dl_id = format!("engine-{}", tag);
 
         let dm_view = self.state.download_manager_view.clone();
+        // A second click while the download runs changes nothing.
+        let running = dm_view.read(cx).items.iter().any(|item| {
+            item.id == dl_id
+                && matches!(
+                    item.status,
+                    crate::core::types::DownloadStatus::Downloading { .. }
+                )
+        });
+        if running {
+            return;
+        }
         dm_view.update(cx, |view, cx| {
+            view.items.retain(|item| item.id != dl_id);
             view.add_item(crate::core::types::DownloadItem {
                 id: dl_id.clone(),
                 kind: crate::core::types::DownloadKind::EngineVersion {
@@ -3048,20 +3059,13 @@ impl EntryScreen {
         cx.notify();
 
         cx.spawn(async move |entity, cx| {
-            let dl_tag = tag.clone();
             let progress = std::sync::Arc::new(parking_lot::Mutex::new(
                 crate::service::installer_service::DownloadProgress::default(),
             ));
             let progress_clone = progress.clone();
 
             let _download_task = cx.background_executor().spawn(async move {
-                crate::service::installer_service::download_and_extract_with_progress(
-                    &url,
-                    &dest,
-                    &dl_tag,
-                    progress_clone,
-                    digest.as_deref(),
-                )
+                crate::service::engine_install::install(&release, &asset, &dest, progress_clone)
             });
 
             loop {
@@ -3134,58 +3138,9 @@ impl EntryScreen {
     }
 
     pub(crate) fn install_latest_version(&mut self, cx: &mut Context<Self>) {
-        if let Some(release) = self.state.versions.available_releases.first().cloned() {
+        if let Some(release) = self.state.versions.available_releases.first() {
             let tag = release.tag_name.clone();
-            if let Some(asset) = crate::service::installer_service::find_platform_asset(&release) {
-                let url = asset.browser_download_url.clone();
-                let digest = asset.digest.clone();
-                let dest = crate::service::installer_service::version_install_path(&tag);
-
-                self.state.versions.install_state =
-                    crate::service::installer_service::VersionInstallState::Downloading {
-                        version: tag.clone(),
-                        progress: 0.0,
-                    };
-                cx.notify();
-
-                cx.spawn(async move |entity, cx| {
-                    let dl_tag = tag.clone();
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move {
-                            crate::service::installer_service::download_and_extract_blocking(
-                                &url,
-                                &dest,
-                                &dl_tag,
-                                |_| {},
-                                digest.as_deref(),
-                            )
-                        })
-                        .await;
-                    let _ = cx.update(|cx| {
-                        entity.update(cx, |this, cx| {
-                            match result {
-                                Ok(()) => {
-                                    this.state.versions.install_state =
-                                        crate::service::installer_service::VersionInstallState::Complete {
-                                            version: tag,
-                                        };
-                                    this.reload_installed_versions(cx);
-                                }
-                                Err(e) => {
-                                    this.state.versions.install_state =
-                                        crate::service::installer_service::VersionInstallState::Error {
-                                            version: tag,
-                                            message: e,
-                                        };
-                                }
-                            }
-                            cx.notify();
-                        });
-                    });
-                })
-                .detach();
-            }
+            self.install_release_by_tag(tag, cx);
         }
     }
 
