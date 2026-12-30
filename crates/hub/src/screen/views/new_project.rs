@@ -128,7 +128,7 @@ fn render_new_project_content(
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .line_height(relative(1.6))
-                                .child("A Pulsar.toml manifest file\nassets/ scenes/ scripts/ prefabs/ directories\na Git repository initialized"),
+                                .child("A Pulsar.toml manifest file\nassets/ scene/ scripts/ prefabs/ directories\na Git repository initialized"),
                         ),
                 )
                 .when_some(error, |this, error| {
