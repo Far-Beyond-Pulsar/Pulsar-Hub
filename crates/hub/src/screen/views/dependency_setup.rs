@@ -1,7 +1,7 @@
 //! The build tools dialog: what the Hub found (Rust, and whether this machine
 //! can build and link), what to do about what is missing, and a button to set
-//! Rust up. Only needed to build the engine or a plugin from source; installed
-//! engines need none of it.
+//! Rust up. Needed to build or package a game, and to build the engine or a
+//! plugin from source; opening and editing a project needs none of it.
 
 use gpui::prelude::*;
 use gpui::*;
@@ -144,8 +144,9 @@ pub fn render_dependency_setup(
                                         .text_sm()
                                         .text_color(theme.muted_foreground)
                                         .child(
-                                            "Only needed to build the engine or a plugin from \
-                                             source. Installed engine versions need none of this.",
+                                            "Needed to build or package a game, and to build the \
+                                             engine or a plugin from source. Editing a project \
+                                             needs none of this.",
                                         ),
                                 ),
                         ),

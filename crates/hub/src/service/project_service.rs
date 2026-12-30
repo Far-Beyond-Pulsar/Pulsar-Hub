@@ -57,17 +57,14 @@ impl ProjectService {
         path.join("Pulsar.toml").exists()
     }
 
-    /// Create a clean Pulsar.toml for a project
+    /// Create a clean Pulsar.toml for a project. It names no engine version,
+    /// so the project opens with the newest engine installed.
     pub fn write_pulsar_toml(path: &Path, name: &str) -> Result<(), std::io::Error> {
         // `toml::Value` quotes and escapes the name.
         let content = format!(
             r#"[project]
 name = {}
 version = "0.1.0"
-engine_version = "0.1.23"
-
-[settings]
-default_scene = "scenes/main.scene"
 "#,
             toml::Value::String(name.to_string())
         );
@@ -135,7 +132,7 @@ default_scene = "scenes/main.scene"
 
     /// Create the standard directory structure for a new project
     pub fn create_project_dirs(path: &Path) -> std::io::Result<()> {
-        for dir in &["assets", "scenes", "scripts", "prefabs"] {
+        for dir in &["assets", "scene", "scripts", "prefabs"] {
             std::fs::create_dir_all(path.join(dir))?;
         }
         Ok(())
@@ -210,6 +207,8 @@ mod tests {
         let parsed: toml::Value = toml::from_str(&manifest).unwrap();
         assert_eq!(parsed["project"]["name"].as_str(), Some("My Game 'two'"));
         assert!(path.join("assets").is_dir() && path.join(".git").is_dir());
+        assert!(path.join("scene").is_dir());
+        assert_eq!(ProjectService::project_engine_version(&path), None);
     }
 
     #[test]
