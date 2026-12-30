@@ -1421,11 +1421,15 @@ impl EntryScreen {
         cx.notify();
         let parent = self.new_project_location();
         let recent_projects_path = self.state.recent_projects_path.clone();
+        let engine = crate::service::engine_switch::new_project_requirement(
+            &self.state.versions.installed,
+            &self.state.versions.available_releases,
+        );
         cx.spawn_in(window, async move |entity, cx| {
             let n = name.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { ProjectService::create_project(&parent, &n) })
+                .spawn(async move { ProjectService::create_project(&parent, &n, engine.as_deref()) })
                 .await;
             let _ = entity.update_in(cx, |this, window, cx| {
                 this.state.input.creating_project = false;

@@ -61,6 +61,29 @@ pub fn requirement_for(version: &str) -> String {
     }
 }
 
+/// The `engine_version` a new project records: the newest numbered engine
+/// installed, or with none installed, the newest release on offer. `src` and
+/// nightly builds are never recorded, as a project asking for one opens with
+/// nothing else.
+pub fn new_project_requirement(
+    installed: &[InstalledVersion],
+    releases: &[GitHubRelease],
+) -> Option<String> {
+    let installed = installed.iter().map(|v| v.metadata.version.as_str());
+    let released = releases
+        .iter()
+        .filter(|r| !r.prerelease && svc::find_platform_asset(r).is_some())
+        .map(|r| r.tag_name.as_str());
+    newest_numbered(installed).or_else(|| newest_numbered(released))
+}
+
+fn newest_numbered<'a>(versions: impl Iterator<Item = &'a str>) -> Option<String> {
+    versions
+        .filter(|v| bare(v).starts_with(|c: char| c.is_ascii_digit()))
+        .max_by_key(|v| svc::parse_version(v))
+        .map(requirement_for)
+}
+
 /// Rewrites `[project].engine_version`, keeping the rest of the file as it is.
 fn with_engine_version(config: &str, requirement: &str) -> Result<String, String> {
     let mut document: toml_edit::DocumentMut = config
@@ -119,6 +142,16 @@ mod tests {
         assert_eq!(requirement_for("v0.3.0"), "0.3.0");
         assert_eq!(requirement_for("nightly-d295763"), "nightly-d295763");
         assert_eq!(requirement_for("src"), "src");
+    }
+
+    #[test]
+    fn a_new_project_asks_for_the_newest_numbered_engine() {
+        let newest = |versions: &[&str]| newest_numbered(versions.iter().copied());
+        assert_eq!(
+            newest(&["0.3.1", "src", "v0.10.0", "nightly-d295763", "0.9.9"]).as_deref(),
+            Some("0.10.0")
+        );
+        assert_eq!(newest(&["src", "nightly-d295763"]), None);
     }
 
     #[test]
