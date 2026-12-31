@@ -983,8 +983,8 @@ impl EntryScreen {
     /// If the declared engine is installed, it is launched with the project
     /// path as a CLI argument (instant open). If it's required but missing, an
     /// auto-install prompt is shown instead. With no declared requirement it
-    /// falls back to the newest installed engine, or emits `ProjectSelected`
-    /// for the embedder to handle when none is installed.
+    /// falls back to the newest installed engine, then to the source build, or
+    /// emits `ProjectSelected` for the embedder to handle when there is neither.
     pub(crate) fn launch_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.state.ui.launch_errors.remove(&path);
         self.state
@@ -1036,6 +1036,9 @@ impl EntryScreen {
         // No usable engine requirement → open with the newest installed engine if any.
         if let Some(dir) = self.newest_installed_engine_dir() {
             self.launch_project_with_engine(dir, &path, cx);
+        } else if let Some(src) = self.state.src_engine_path.clone() {
+            self.launch_src_project(src, &path, cx);
+            return;
         }
         cx.emit(ProjectSelected { path });
     }
@@ -1361,12 +1364,9 @@ impl EntryScreen {
             .map(|v| v.metadata.install_path.clone())
     }
 
-    /// The newest installed engine dir, if any.
+    /// The newest downloaded engine's dir, if any.
     fn newest_installed_engine_dir(&self) -> Option<PathBuf> {
-        self.state
-            .versions
-            .installed
-            .first()
+        crate::service::installer_service::newest_release_install(&self.state.versions.installed)
             .map(|v| v.metadata.install_path.clone())
     }
 
