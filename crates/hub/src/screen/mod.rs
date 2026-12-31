@@ -1213,18 +1213,10 @@ impl EntryScreen {
         }
     }
 
-    /// The newest installed engine dir that satisfies `required`.
+    /// The dir of the installed engine a project asking for `required` opens in.
     fn installed_engine_dir_satisfying(&self, required: &str) -> Option<PathBuf> {
         use crate::service::installer_service as svc;
-        self.state
-            .versions
-            .installed
-            .iter()
-            .filter(|v| svc::installed_satisfies(&v.metadata.version, required))
-            .max_by(|a, b| {
-                svc::parse_version(&a.metadata.version)
-                    .cmp(&svc::parse_version(&b.metadata.version))
-            })
+        svc::installed_for(&self.state.versions.installed, required)
             .map(|v| v.metadata.install_path.clone())
     }
 
@@ -3061,6 +3053,10 @@ impl EntryScreen {
         let dl_id = format!("engine-{}", tag);
 
         let dm_view = self.state.download_manager_view.clone();
+        // A second download would write to the same files.
+        if dm_view.read(cx).is_downloading(&dl_id) {
+            return;
+        }
         dm_view.update(cx, |view, cx| {
             view.add_item(crate::core::types::DownloadItem {
                 id: dl_id.clone(),
