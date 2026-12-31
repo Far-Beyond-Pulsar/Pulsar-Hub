@@ -1417,10 +1417,9 @@ pub fn compile_engine_src_with_progress(
 
     tracing::info!("Building engine from source at {:?}", src);
 
-    {
-        let mut p = progress.lock();
-        p.total = src_crate_count(src).unwrap_or(0);
-    }
+    // Counted before taking the lock: it takes seconds, and the window needs the lock to draw.
+    let total = src_crate_count(src).unwrap_or(0);
+    progress.lock().total = total;
 
     let mut child = match std::process::Command::new("cargo")
         .arg("build")
