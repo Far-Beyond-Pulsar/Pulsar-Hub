@@ -1496,6 +1496,8 @@ pub struct BuildProgress {
     /// True once the cargo process has exited.
     pub finished: bool,
     pub error: Option<String>,
+    /// The first error in the output and where it is, kept when the log drops it.
+    pub first_error: Option<String>,
 }
 
 impl Default for BuildProgress {
@@ -1508,6 +1510,7 @@ impl Default for BuildProgress {
             crates: std::collections::HashSet::new(),
             finished: false,
             error: None,
+            first_error: None,
         }
     }
 }
@@ -1538,6 +1541,8 @@ pub fn compile_engine_src_with_progress(
         .args(src_build_args(src))
         .arg("--message-format=json-render-diagnostics")
         .current_dir(src)
+        // Color codes would end up in the log and hide the errors in it.
+        .env("CARGO_TERM_COLOR", "never")
         .stdin(S::null())
         .stdout(S::piped())
         .stderr(S::piped())
@@ -1552,16 +1557,17 @@ pub fn compile_engine_src_with_progress(
         }
     };
 
+    let mut readers = Vec::new();
     // stdout carries the machine-readable JSON messages (crate artifacts,
     // rendered diagnostics, build-finished).
     if let Some(stdout) = child.stdout.take() {
         let p = progress.clone();
-        std::thread::spawn(move || stream_cargo_json(stdout, &p));
+        readers.push(std::thread::spawn(move || stream_cargo_json(stdout, &p)));
     }
     // stderr may still carry human-friendly noise (index updates, downloads).
     if let Some(stderr) = child.stderr.take() {
         let p = progress.clone();
-        std::thread::spawn(move || stream_cargo_text(stderr, &p));
+        readers.push(std::thread::spawn(move || stream_cargo_text(stderr, &p)));
     }
 
     let status = match child.wait() {
@@ -1574,14 +1580,17 @@ pub fn compile_engine_src_with_progress(
         }
     };
 
+    // Let the readers take in the last lines, which name the error. Bounded: a
+    // process cargo left behind can hold the pipes open.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while readers.iter().any(|r| !r.is_finished()) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
     let mut p = progress.lock();
     p.finished = true;
     if !status.success() {
-        let msg = p
-            .error
-            .clone()
-            .or_else(|| p.logs.last().cloned())
-            .unwrap_or_else(|| "cargo build failed".to_string());
+        let msg = build_failure_message(&p);
         p.error = Some(msg.clone());
         return Err(msg);
     }
@@ -1598,6 +1607,17 @@ pub fn compile_engine_src_with_progress(
         }
     }
     Err("cargo build succeeded but produced binary could not be found".to_string())
+}
+
+/// The first error in a failed build's output: cargo's last line only says that
+/// something did not compile.
+fn build_failure_message(progress: &BuildProgress) -> String {
+    progress
+        .first_error
+        .as_ref()
+        .or_else(|| progress.logs.last())
+        .cloned()
+        .unwrap_or_else(|| "cargo build failed".to_string())
 }
 
 /// Whether the checkout's editor loads implementation libraries beside it (older ones are a single
@@ -1746,6 +1766,7 @@ fn stream_cargo_text(
     use std::io::{BufRead, BufReader};
     let mut reader = BufReader::new(reader);
     let mut line = String::new();
+    let mut after_first_error = false;
     loop {
         line.clear();
         match reader.read_line(&mut line) {
@@ -1756,6 +1777,16 @@ fn stream_cargo_text(
                     continue;
                 }
                 let mut p = progress.lock();
+                let is_first_error = p.first_error.is_none() && trimmed.starts_with("error");
+                if is_first_error {
+                    p.first_error = Some(trimmed.clone());
+                } else if let Some(error) = p.first_error.as_mut() {
+                    // The line after an error says where it is.
+                    if after_first_error && trimmed.starts_with("-->") {
+                        error.push_str(&format!("\n{trimmed}"));
+                    }
+                }
+                after_first_error = is_first_error;
                 if p.current.is_empty() || !p.current.starts_with("Compiling") {
                     p.current = trimmed.clone();
                 }
@@ -2136,6 +2167,47 @@ mod install_layout_tests {
             release_dir_in(&src, Some(elsewhere.clone().into())),
             elsewhere.join("release")
         );
+    }
+
+    #[test]
+    fn a_failed_build_reports_its_first_error() {
+        let progress = Arc::new(Mutex::new(BuildProgress::default()));
+        assert_eq!(build_failure_message(&progress.lock()), "cargo build failed");
+        push_log(&progress, "Compiled serde".into());
+        assert_eq!(build_failure_message(&progress.lock()), "Compiled serde");
+        // More than the log keeps.
+        let warnings = "warning: unused variable\n --> src/lib.rs:2:2\n".repeat(MAX_BUILD_LOGS);
+        let output = format!(
+            "error[E0308]: mismatched types\n --> src/lib.rs:1:1\n{warnings}\
+             error: could not compile `engine`\n"
+        );
+        stream_cargo_text(std::io::Cursor::new(output), &progress);
+        assert_eq!(
+            build_failure_message(&progress.lock()),
+            "error[E0308]: mismatched types\n--> src/lib.rs:1:1"
+        );
+    }
+
+    #[test]
+    fn a_checkout_that_does_not_compile_says_why() {
+        let checkout = tempfile::tempdir().unwrap();
+        std::fs::create_dir(checkout.path().join("src")).unwrap();
+        std::fs::write(
+            checkout.path().join("Cargo.toml"),
+            "[package]\nname = \"broken\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            checkout.path().join("src/main.rs"),
+            "fn main() { missing_function(); }\n",
+        )
+        .unwrap();
+        let progress = Arc::new(Mutex::new(BuildProgress::default()));
+        let error = compile_engine_src_with_progress(checkout.path(), progress.clone())
+            .expect_err("the crate does not compile");
+        assert!(error.contains("missing_function"), "{error}");
+        assert!(error.contains("main.rs:1:"), "{error}");
+        assert_eq!(progress.lock().error.as_deref(), Some(error.as_str()));
     }
 
     #[test]

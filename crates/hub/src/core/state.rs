@@ -34,6 +34,8 @@ pub struct UiState {
     pub release_notes_modal: Option<crate::core::types::ReleaseNotesModal>,
     /// True while the "src" engine is being compiled from a local source checkout.
     pub building_src: bool,
+    /// The source build that failed, while its overlay is still open.
+    pub failed_src_build: Option<crate::core::types::SrcBuildRequest>,
     /// Live cargo build progress for the source-build overlay.
     pub build_progress: Option<
         std::sync::Arc<parking_lot::Mutex<crate::service::installer_service::BuildProgress>>,
@@ -79,6 +81,7 @@ impl UiState {
             pending_engine_install: None,
             release_notes_modal: None,
             building_src: false,
+            failed_src_build: None,
             build_progress: None,
             show_cloud_intro_modal: false,
             cloud_intro_page: 0,
