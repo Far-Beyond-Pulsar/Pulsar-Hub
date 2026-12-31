@@ -1496,7 +1496,13 @@ fn loads_shared_libraries(src: &Path) -> bool {
 /// sccache. The first build after the switch compiles the workspace's crates
 /// again, as cargo keeps the two kinds of build apart.
 fn incremental_args(src: &Path) -> &'static [&'static str] {
-    if src_binary_candidates(src).iter().any(|exe| exe.is_file()) {
+    let built_before = src_binary_candidates(src).iter().any(|exe| {
+        // Cargo removes the editor before it links a new one, so a build that was stopped can
+        // leave none. The incremental data shows that there was one; the empty folder does not.
+        let data = std::fs::read_dir(exe.with_file_name("incremental"));
+        exe.is_file() || data.is_ok_and(|mut data| data.next().is_some())
+    });
+    if built_before {
         &["--config", "profile.release.incremental=true"]
     } else {
         &[]
@@ -2117,7 +2123,17 @@ mod incremental_build_tests {
         let build = || compile_engine_src_with_progress(checkout.path(), Default::default());
         build().unwrap();
         assert!(!has_data());
+        std::fs::write(
+            checkout.path().join("src/main.rs"),
+            "fn main() { println!(); }\n",
+        )
+        .unwrap();
         build().unwrap();
         assert!(has_data());
+        // As after a build that was stopped while linking.
+        for exe in src_binary_candidates(checkout.path()) {
+            let _ = std::fs::remove_file(exe);
+        }
+        assert!(!incremental_args(checkout.path()).is_empty());
     }
 }
