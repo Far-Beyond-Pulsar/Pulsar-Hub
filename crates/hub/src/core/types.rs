@@ -29,12 +29,52 @@ pub struct EnginePrompt {
     pub error: Option<String>,
 }
 
-/// What a source build was started for, kept to run it again.
-#[derive(Clone, Debug)]
-pub struct SrcBuildRequest {
+/// The local engine checkout being built, or whose last build failed. The Downloads panel lists it.
+#[derive(Clone)]
+pub struct SrcBuild {
     pub src: PathBuf,
-    /// The project to open once built; `None` starts the engine alone.
-    pub project: Option<PathBuf>,
+    /// What to open once built: projects, or the engine alone for `None`.
+    pub open: Vec<Option<PathBuf>>,
+    pub progress: Arc<parking_lot::Mutex<crate::service::installer_service::BuildProgress>>,
+    /// Why it failed; `None` while it runs.
+    pub error: Option<String>,
+}
+
+impl SrcBuild {
+    pub fn new(src: PathBuf, open: Vec<Option<PathBuf>>) -> Self {
+        Self {
+            src,
+            open,
+            progress: Default::default(),
+            error: None,
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.error.is_none()
+    }
+
+    /// Open `target` too when the build is done.
+    pub fn also_open(&mut self, target: Option<PathBuf>) {
+        if !self.open.contains(&target) {
+            self.open.push(target);
+        }
+    }
+
+    /// What happens when the build is done.
+    pub fn outcome(&self) -> String {
+        let projects: Vec<String> = self
+            .open
+            .iter()
+            .flatten()
+            .map(|p| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned())
+            .collect();
+        if projects.is_empty() {
+            "The engine starts when it is ready".to_string()
+        } else {
+            format!("Opens {} when it is ready", projects.join(", "))
+        }
+    }
 }
 
 // ── Navigation ────────────────────────────────────────────────────────────

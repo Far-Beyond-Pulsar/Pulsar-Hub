@@ -124,6 +124,13 @@ impl EntryScreen {
         let inputs = InputEntities::new(window, cx);
         let self_entity = cx.entity().clone();
         let downloads = state.download_manager_view.clone();
+        cx.subscribe(
+            &downloads,
+            |this, _, event: &crate::screen::views::download_manager::RetrySrcBuild, cx| {
+                this.start_src_build(event.src.clone(), event.open.clone(), cx);
+            },
+        )
+        .detach();
         let release_list = cx.new(|cx| {
             crate::screen::views::release_list::ReleaseListView::new(&self_entity, downloads, cx)
         });
@@ -1031,49 +1038,53 @@ impl EntryScreen {
         cx.emit(ProjectSelected { path });
     }
 
-    /// Compile the engine from the local `src` checkout in the background, then
-    /// launch the target project in it. Keeps the hub window open (showing the
-    /// build overlay) until the build finishes so the task isn't cancelled.
+    /// Build the local `src` checkout in the background, then open `project` in it. The Hub stays
+    /// usable meanwhile.
     fn launch_src_project(&mut self, src: PathBuf, project: &Path, cx: &mut Context<Self>) {
-        self.start_src_build(src, Some(project.to_path_buf()), cx);
+        self.start_src_build(src, vec![Some(project.to_path_buf())], cx);
     }
 
-    /// Compile the `src` engine standalone (no project) and launch it.
+    /// Build the `src` engine in the background and start it without a project.
     pub(crate) fn launch_src_standalone(&mut self, src: PathBuf, cx: &mut Context<Self>) {
-        self.start_src_build(src, None, cx);
+        self.start_src_build(src, vec![None], cx);
     }
 
-    /// Kick off a `cargo build --release` of the local `src` checkout, streaming
-    /// progress into `ui.build_progress` (re-rendering the overlay via a poll),
-    /// then launch the built engine — with `project` (and close the window) when
-    /// provided, otherwise standalone.
-    fn start_src_build(&mut self, src: PathBuf, project: Option<PathBuf>, cx: &mut Context<Self>) {
-        use parking_lot::Mutex as PM;
-        let progress = std::sync::Arc::new(PM::new(
-            crate::service::installer_service::BuildProgress::default(),
-        ));
-        self.state.ui.build_progress = Some(progress.clone());
-        self.state.ui.building_src = true;
-        self.state.ui.failed_src_build = None;
+    /// Build the checkout `src` in the background, with its progress in the Downloads panel, then
+    /// start the engine for each of `open`. A build of it that is already running opens them too.
+    fn start_src_build(
+        &mut self,
+        src: PathBuf,
+        open: Vec<Option<PathBuf>>,
+        cx: &mut Context<Self>,
+    ) {
+        let downloads = self.state.download_manager_view.clone();
+        let progress = downloads.update(cx, |view, cx| {
+            cx.notify();
+            view.begin_src_build(&src, open)
+        });
         cx.notify();
+        let Some(progress) = progress else {
+            return;
+        };
 
         cx.spawn(async move |entity, cx| {
-            let progress_for_task = progress.clone();
             let checkout = src.clone();
-            let _build = cx.background_executor().spawn(async move {
+            let build_progress = progress.clone();
+            let build = cx.background_executor().spawn(async move {
                 crate::service::installer_service::compile_engine_src_with_progress(
                     &src,
-                    progress_for_task,
+                    build_progress,
                 )
             });
 
-            // Poll so the overlay re-renders as compiler output arrives.
+            // Poll so the progress shown follows the compiler's output.
             loop {
                 cx.background_executor()
-                    .timer(std::time::Duration::from_millis(150))
+                    .timer(std::time::Duration::from_millis(250))
                     .await;
                 let finished = progress.lock().finished;
                 let _ = cx.update(|cx| {
+                    downloads.update(cx, |_, cx| cx.notify());
                     let _ = entity.update(cx, |_, cx| cx.notify());
                 });
                 if finished {
@@ -1081,58 +1092,52 @@ impl EntryScreen {
                 }
             }
 
-            let result = _build.await;
-            let project = project.clone();
+            let result = build.await;
             let _ = cx.update(|cx| {
-                entity.update(cx, |this, cx| {
-                    let started = result.and_then(|binary| {
-                        crate::service::installer_service::launch_src_engine(
-                            &binary,
-                            &checkout,
-                            project.as_deref(),
-                        )
-                        .map_err(|e| format!("The engine was built but did not start: {e}"))
-                    });
-                    match started {
-                        Ok(()) => {
-                            this.close_src_build(cx);
-                            if let Some(project) = &project {
-                                cx.emit(crate::core::events::ProjectSelected {
-                                    path: project.clone(),
-                                });
+                entity.update(cx, |_, cx| {
+                    let open = downloads.read(cx).src_build_targets(&checkout);
+                    // What did not start stays listed, to try again.
+                    let mut failed = Vec::new();
+                    let mut error = None;
+                    match result {
+                        Ok(binary) => {
+                            for target in open {
+                                match crate::service::installer_service::launch_src_engine(
+                                    &binary,
+                                    &checkout,
+                                    target.as_deref(),
+                                ) {
+                                    Ok(()) => {
+                                        if let Some(path) = target {
+                                            cx.emit(ProjectSelected { path });
+                                        }
+                                    }
+                                    Err(e) => {
+                                        error = Some(format!(
+                                            "The engine was built but did not start: {e}"
+                                        ));
+                                        failed.push(target);
+                                    }
+                                }
                             }
                         }
                         Err(e) => {
-                            tracing::error!("The src engine did not start: {}", e);
-                            // The overlay stays open to show why.
-                            progress.lock().error = Some(e);
-                            this.state.ui.failed_src_build =
-                                Some(crate::core::types::SrcBuildRequest {
-                                    src: checkout,
-                                    project,
-                                });
+                            error = Some(e);
+                            failed = open;
                         }
                     }
+                    if let Some(e) = &error {
+                        tracing::error!("The src engine did not start: {}", e);
+                    }
+                    downloads.update(cx, |view, cx| {
+                        view.finish_src_build(&checkout, failed, error);
+                        cx.notify();
+                    });
                     cx.notify();
-                });
+                })
             });
         })
         .detach();
-    }
-
-    /// Close the source build's overlay.
-    pub(crate) fn close_src_build(&mut self, cx: &mut Context<Self>) {
-        self.state.ui.building_src = false;
-        self.state.ui.build_progress = None;
-        self.state.ui.failed_src_build = None;
-        cx.notify();
-    }
-
-    /// Run the source build that failed again.
-    pub(crate) fn retry_src_build(&mut self, cx: &mut Context<Self>) {
-        if let Some(request) = self.state.ui.failed_src_build.take() {
-            self.start_src_build(request.src, request.project, cx);
-        }
     }
 
     /// The installed-version list, including the special local "src" engine.

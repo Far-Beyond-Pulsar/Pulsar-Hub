@@ -1359,8 +1359,8 @@ pub fn launch_src_engine(
     launch_binary(binary, src, project, &src_flags_dir(src))
 }
 
-/// Live progress of a `cargo build` running in the background, surfaced to the
-/// source-build overlay.
+/// Live progress of a `cargo build` running in the background, shown in the
+/// Downloads panel.
 #[derive(Clone, Debug)]
 pub struct BuildProgress {
     /// Number of crates that have finished compiling.
@@ -1392,6 +1392,13 @@ impl Default for BuildProgress {
             error: None,
             first_error: None,
         }
+    }
+}
+
+impl BuildProgress {
+    /// How much is built, from 0 to 1; `None` until the crates are counted.
+    pub fn fraction(&self) -> Option<f32> {
+        (self.total > 0).then(|| (self.done as f32 / self.total as f32).clamp(0.0, 1.0))
     }
 }
 
