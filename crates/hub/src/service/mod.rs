@@ -1,4 +1,5 @@
 pub mod auth_service;
+pub mod build_stamp;
 pub mod cloud_service;
 pub mod credential_store;
 pub mod dependency_service;

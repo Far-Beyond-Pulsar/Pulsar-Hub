@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::time::Instant;
 use walkdir::WalkDir;
 
+use crate::service::build_stamp::SrcStamp;
+
 // ── Data Types ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1537,16 +1539,30 @@ pub fn compile_engine_src_with_progress(
 
     tracing::info!("Building engine from source at {:?}", src);
 
+    let started = std::time::SystemTime::now();
+    let release = src_release_dir(src);
+    let recipe = src_recipe(src);
+    let stamp = SrcStamp::load(&release);
+    if stamp.as_ref().is_some_and(|s| s.is_current(src, &release, &recipe)) {
+        if let Some(binary) = src_binary_candidates(src).into_iter().find(|b| b.is_file()) {
+            tracing::info!("Nothing changed since the last build: starting {:?}", binary);
+            progress.lock().finished = true;
+            return Ok(binary);
+        }
+    }
+
     // Counted before taking the lock: it takes seconds, and the window needs the lock to draw.
-    let total = src_crate_count(src).unwrap_or(0);
+    let total = stamp
+        .map(|s| s.crates)
+        .or_else(|| src_crate_count(src))
+        .unwrap_or(0);
     progress.lock().total = total;
 
-    let mut child = match std::process::Command::new("cargo")
+    let mut child = match toolchain_command("cargo", src)
         .arg("build")
         .arg("--release")
         .args(src_build_args(src))
         .arg("--message-format=json-render-diagnostics")
-        .current_dir(src)
         // Color codes would end up in the log and hide the errors in it.
         .env("CARGO_TERM_COLOR", "never")
         .stdin(S::null())
@@ -1600,10 +1616,14 @@ pub fn compile_engine_src_with_progress(
         p.error = Some(msg.clone());
         return Err(msg);
     }
+    let crates = p.done;
     drop(p);
 
     if loads_shared_libraries(src) {
         copy_std_library(src)?;
+    }
+    if let Err(e) = SrcStamp::save(src, &release, recipe, started, crates) {
+        tracing::warn!("The next start builds again, as this build could not be noted: {e}");
     }
 
     for candidate in src_binary_candidates(src) {
@@ -1613,6 +1633,39 @@ pub fn compile_engine_src_with_progress(
         }
     }
     Err("cargo build succeeded but produced binary could not be found".to_string())
+}
+
+/// `cargo` or `rustc` as the checkout asks for it. A Hub started by `cargo run` inherits the
+/// toolchain of that cargo, which would override the checkout's `rust-toolchain.toml` and so
+/// build everything again for another compiler.
+fn toolchain_command(program: &str, src: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.current_dir(src).env_remove("RUSTUP_TOOLCHAIN");
+    command
+}
+
+/// What a build of `src` is made of besides its sources.
+fn src_recipe(src: &Path) -> String {
+    let compiler = toolchain_command("rustc", src)
+        .arg("-vV")
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default();
+    // What cargo and the engine's build scripts read from the environment.
+    let mut settings: Vec<String> = std::env::vars_os()
+        .map(|(name, value)| format!("{}={}", name.to_string_lossy(), value.to_string_lossy()))
+        .filter(|setting| {
+            ["RUSTFLAGS", "RUSTC", "CARGO_ENCODED_", "CARGO_BUILD_", "CARGO_PROFILE_", "PULSAR_"]
+                .iter()
+                .any(|prefix| setting.starts_with(prefix))
+        })
+        .collect();
+    settings.sort();
+    format!(
+        "{}\n{compiler}{}",
+        src_build_args(src).join(" "),
+        settings.join("\n")
+    )
 }
 
 /// The first error in a failed build's output: cargo's last line only says that
@@ -1657,9 +1710,8 @@ fn src_build_args(src: &Path) -> &'static [&'static str] {
 
 /// The editor links Rust's `std` dynamically: put the checkout's toolchain copy beside it.
 fn copy_std_library(src: &Path) -> Result<(), String> {
-    let output = std::process::Command::new("rustc")
+    let output = toolchain_command("rustc", src)
         .args(["--print", "target-libdir"])
-        .current_dir(src)
         .output()
         .map_err(|e| format!("Failed to run rustc: {e}"))?;
     let libdir = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
@@ -1818,9 +1870,8 @@ fn push_log_locked(p: &mut BuildProgress, line: String) {
 /// Precompute the number of crates cargo will compile (workspace members +
 /// resolved dependencies), via `cargo metadata`.
 fn src_crate_count(src: &Path) -> Option<usize> {
-    let out = std::process::Command::new("cargo")
+    let out = toolchain_command("cargo", src)
         .args(["metadata", "--format-version", "1"])
-        .current_dir(src)
         .output()
         .ok()?;
     if !out.status.success() {
@@ -1847,16 +1898,15 @@ fn release_dir_in(src: &Path, target_dir: Option<std::ffi::OsString>) -> PathBuf
 
 fn src_binary_candidates(src: &Path) -> Vec<PathBuf> {
     let release = src_release_dir(src);
-    let mut names: Vec<&str> = if cfg!(windows) {
-        vec!["pulsar_engine.exe", "pulsar.exe"]
-    } else if cfg!(target_os = "macos") {
-        vec!["pulsar_engine", "pulsar"]
-    } else {
-        vec!["pulsar_engine", "pulsar"]
-    };
-    names.dedup();
-    names.iter().map(|n| release.join(n)).collect()
+    SRC_BINARY_NAMES.iter().map(|n| release.join(n)).collect()
 }
+
+/// What the editor built from a checkout is called, the newest name first.
+pub(crate) const SRC_BINARY_NAMES: [&str; 2] = if cfg!(windows) {
+    ["pulsar_engine.exe", "pulsar.exe"]
+} else {
+    ["pulsar_engine", "pulsar"]
+};
 
 /// Directory whose `launch-flags.toml` governs engines launched from a source
 /// checkout: the cargo output directory the compiled engine lands in, since
@@ -2192,6 +2242,43 @@ mod install_layout_tests {
             build_failure_message(&progress.lock()),
             "error[E0308]: mismatched types\n--> src/lib.rs:1:1"
         );
+    }
+
+    #[test]
+    fn a_checkout_is_built_again_only_after_a_change() {
+        // Another target folder would be shared with this test's crate.
+        if std::env::var_os("CARGO_TARGET_DIR").is_some() {
+            return;
+        }
+        let checkout = tempfile::tempdir().unwrap();
+        let main = checkout.path().join("src/main.rs");
+        std::fs::create_dir(checkout.path().join("src")).unwrap();
+        std::fs::write(
+            checkout.path().join("Cargo.toml"),
+            "[package]\nname = \"pulsar_engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::write(&main, "fn main() {}\n").unwrap();
+        // How many crates cargo went through, or 0 when it was not run.
+        let build = || {
+            let progress = Arc::new(Mutex::new(BuildProgress::default()));
+            compile_engine_src_with_progress(checkout.path(), progress.clone()).unwrap();
+            let done = progress.lock().done;
+            done
+        };
+        assert_eq!(build(), 1);
+        assert_eq!(build(), 0);
+        std::fs::write(&main, "fn main() { println!(); }\n").unwrap();
+        assert_eq!(build(), 1);
+        assert_eq!(build(), 0);
+    }
+
+    #[test]
+    fn the_checkout_picks_the_toolchain() {
+        let command = toolchain_command("cargo", Path::new("engine"));
+        assert!(command
+            .get_envs()
+            .any(|(name, value)| name == "RUSTUP_TOOLCHAIN" && value.is_none()));
     }
 
     #[test]
