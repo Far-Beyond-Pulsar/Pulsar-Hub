@@ -9,7 +9,7 @@ use ui::{Sizable as _,
 use crate::core::state::ProjectFilter;
 use crate::core::types::{EntryScreenView, GitFetchStatus};
 use crate::screen::EntryScreen;
-use crate::service::installer_service::is_src_version;
+use crate::service::installer_service::{is_src_version, version_label};
 use crate::service::project_service::RecentProject;
 use crate::util::formatters::format_timestamp;
 use crate::util::path_helpers::normalize_project_path;
@@ -538,7 +538,7 @@ fn render_project_row(
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .truncate()
-                            .child(format!("Engine {}", version)),
+                            .child(format!("Engine {}", version_label(&version))),
                     ),
                     (None, None) => this,
                 }),
