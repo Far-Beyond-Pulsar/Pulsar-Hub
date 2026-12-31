@@ -1217,17 +1217,11 @@ impl EntryScreen {
 
     /// The newest installed engine dir that satisfies `required`.
     fn installed_engine_dir_satisfying(&self, required: &str) -> Option<PathBuf> {
-        use crate::service::installer_service as svc;
-        self.state
-            .versions
-            .installed
-            .iter()
-            .filter(|v| svc::installed_satisfies(&v.metadata.version, required))
-            .max_by(|a, b| {
-                svc::parse_version(&a.metadata.version)
-                    .cmp(&svc::parse_version(&b.metadata.version))
-            })
-            .map(|v| v.metadata.install_path.clone())
+        crate::service::installer_service::newest_satisfying(
+            &self.state.versions.installed,
+            required,
+        )
+        .map(|v| v.metadata.install_path.clone())
     }
 
     /// The newest installed engine dir, if any.
@@ -2518,22 +2512,11 @@ impl EntryScreen {
     /// Recompose `available_releases` from all sources, filtered by the
     /// selected channels and ordered newest-first by publish date.
     fn rebuild_available_releases(&mut self) {
-        use crate::service::installer_service as svc;
-        let channels = self.state.versions.selected_channels.clone();
-        let mut out: Vec<svc::GitHubRelease> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for src in &self.state.versions.channel_sources {
-            for release in &src.fetched {
-                let included = channels
-                    .iter()
-                    .any(|ch| ch.repo() == src.repo && ch.includes(release));
-                if included && seen.insert(release.tag_name.clone()) {
-                    out.push(release.clone());
-                }
-            }
-        }
-        svc::sort_releases_newest_first(&mut out);
-        self.state.versions.available_releases = out;
+        self.state.versions.available_releases =
+            crate::service::installer_service::releases_for_channels(
+                &self.state.versions.channel_sources,
+                &self.state.versions.selected_channels,
+            );
     }
 
     /// Recompute `has_more` from the sources that back the selected channels.
@@ -2948,27 +2931,10 @@ impl EntryScreen {
     }
 
     fn pick_engine_tag(&self, required: &str) -> Option<String> {
-        use crate::service::installer_service as svc;
-        let releases = &self.state.versions.available_releases;
-        // Exact tag match first (covers nightly hashes and exact versions).
-        if let Some(r) = releases.iter().find(|r| r.tag_name == required) {
-            return Some(r.tag_name.clone());
-        }
-        if required.to_lowercase().starts_with("nightly-") {
-            return None;
-        }
-        let min = svc::required_min_version(required)?;
-        // Releases are sorted newest-first, so the first satisfying release wins.
-        for r in releases {
-            if svc::find_platform_asset(r).is_some()
-                && svc::parse_version(&r.tag_name)
-                    .map(|v| v >= min)
-                    .unwrap_or(false)
-            {
-                return Some(r.tag_name.clone());
-            }
-        }
-        None
+        crate::service::installer_service::pick_release_tag(
+            &self.state.versions.available_releases,
+            required,
+        )
     }
 
     /// Open the full-screen release-notes modal for the given installed engine version.
@@ -3263,12 +3229,21 @@ impl EntryScreen {
         pending.removing = true;
         pending.error = None;
         let path = pending.path.clone();
+        let project_dirs: Vec<PathBuf> = self
+            .state
+            .recent_projects
+            .projects
+            .iter()
+            .map(|project| PathBuf::from(&project.path))
+            .collect();
         self.state.engine_size_task = None;
         cx.notify();
         cx.spawn(async move |entity, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { crate::service::installer_service::remove_version(&path) })
+                .spawn(async move {
+                    crate::service::installer_service::remove_version(&path, &project_dirs)
+                })
                 .await;
             let _ = cx.update(|cx| {
                 entity.update(cx, |this, cx| {
