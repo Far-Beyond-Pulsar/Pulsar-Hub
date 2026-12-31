@@ -42,6 +42,47 @@ impl DownloadManagerView {
             .count()
     }
 
+    pub fn add_item(&mut self, item: DownloadItem) {
+        self.items.insert(0, item);
+    }
+
+    pub fn update_progress(
+        &mut self,
+        id: &str,
+        bytes_downloaded: u64,
+        total_bytes: u64,
+        speed_bps: u64,
+    ) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            item.status = DownloadStatus::Downloading {
+                bytes_downloaded,
+                total_bytes,
+                speed_bps,
+            };
+        }
+    }
+
+    pub fn complete(&mut self, id: &str) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            item.status = DownloadStatus::Complete;
+        }
+    }
+
+    pub fn fail(&mut self, id: &str, error: String) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            item.status = DownloadStatus::Failed(error);
+        }
+    }
+
+    pub fn clear_completed(&mut self) {
+        self.items.retain(|i| {
+            !matches!(
+                i.status,
+                DownloadStatus::Complete | DownloadStatus::Failed(_)
+            )
+        });
+    }
+
     /// Lists a build of `src` and gives the progress for it to fill in. `None` when one is
     /// already running: that one then opens `open` too.
     pub fn begin_src_build(
@@ -104,45 +145,18 @@ impl DownloadManagerView {
         (!self.src_builds.is_empty()).then(|| ("Engine build failed".to_string(), true))
     }
 
-    pub fn add_item(&mut self, item: DownloadItem) {
-        self.items.insert(0, item);
+    /// Whether a build of `src` is running.
+    pub fn is_building(&self, src: &Path) -> bool {
+        self.src_builds
+            .iter()
+            .any(|b| b.src == src && b.is_running())
     }
 
-    pub fn update_progress(
-        &mut self,
-        id: &str,
-        bytes_downloaded: u64,
-        total_bytes: u64,
-        speed_bps: u64,
-    ) {
-        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
-            item.status = DownloadStatus::Downloading {
-                bytes_downloaded,
-                total_bytes,
-                speed_bps,
-            };
+    /// The folder `from`, a project or a checkout, is now at `to`.
+    pub fn folder_moved(&mut self, from: &Path, to: &Path) {
+        for build in &mut self.src_builds {
+            build.folder_moved(from, to);
         }
-    }
-
-    pub fn complete(&mut self, id: &str) {
-        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
-            item.status = DownloadStatus::Complete;
-        }
-    }
-
-    pub fn fail(&mut self, id: &str, error: String) {
-        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
-            item.status = DownloadStatus::Failed(error);
-        }
-    }
-
-    pub fn clear_completed(&mut self) {
-        self.items.retain(|i| {
-            !matches!(
-                i.status,
-                DownloadStatus::Complete | DownloadStatus::Failed(_)
-            )
-        });
     }
 }
 
@@ -518,6 +532,21 @@ mod tests {
 
         let alone = SrcBuild::new("engine".into(), vec![None]);
         assert_eq!(alone.outcome(), "The engine starts when it is ready");
+    }
+
+    #[test]
+    fn a_build_follows_moved_folders() {
+        let mut build = SrcBuild::new(
+            "engine".into(),
+            vec![None, Some("games/Alpha".into()), Some("games/Beta".into())],
+        );
+        build.folder_moved("games/Alpha".as_ref(), "other/Alpha".as_ref());
+        build.folder_moved("engine".as_ref(), "other/engine".as_ref());
+        assert_eq!(build.src, PathBuf::from("other/engine"));
+        assert_eq!(
+            build.open,
+            vec![None, Some("other/Alpha".into()), Some("games/Beta".into())]
+        );
     }
 
     #[test]

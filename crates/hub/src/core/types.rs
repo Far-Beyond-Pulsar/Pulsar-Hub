@@ -61,6 +61,16 @@ impl SrcBuild {
         }
     }
 
+    /// The folder `from`, a project or the checkout, is now at `to`.
+    pub fn folder_moved(&mut self, from: &std::path::Path, to: &std::path::Path) {
+        let paths = self.open.iter_mut().flatten();
+        for path in paths.chain(std::iter::once(&mut self.src)) {
+            if path.as_path() == from {
+                *path = to.to_path_buf();
+            }
+        }
+    }
+
     /// What happens when the build is done.
     pub fn outcome(&self) -> String {
         let projects: Vec<String> = self

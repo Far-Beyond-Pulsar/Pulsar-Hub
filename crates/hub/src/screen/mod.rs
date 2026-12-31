@@ -1049,6 +1049,11 @@ impl EntryScreen {
         self.start_src_build(src, vec![None], cx);
     }
 
+    /// Whether the checkout `src` is being built, so that it has to stay where it is.
+    pub(crate) fn is_building_src(&self, src: &Path, cx: &App) -> bool {
+        self.state.download_manager_view.read(cx).is_building(src)
+    }
+
     /// Build the checkout `src` in the background, with its progress in the Downloads panel, then
     /// start the engine for each of `open`. A build of it that is already running opens them too.
     fn start_src_build(
@@ -1285,6 +1290,9 @@ impl EntryScreen {
                     let _ = entity.update(cx, |this, cx| {
                         match result {
                             Ok(destination) => {
+                                this.state.download_manager_view.update(cx, |view, _| {
+                                    view.folder_moved(&path, &destination)
+                                });
                                 let old_path = path.to_string_lossy().to_string();
                                 if let Some(project) = this
                                     .state
@@ -1320,7 +1328,21 @@ impl EntryScreen {
             if let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await {
                 let parent = folder.path().to_path_buf();
                 let is_src = version.eq_ignore_ascii_case("src");
-                let _ = entity.update(cx, |this, _| this.state.engine_size_task = None);
+                let source = path.clone();
+                let building = entity
+                    .update(cx, |this, cx| {
+                        let building = this.is_building_src(&path, cx);
+                        if !building {
+                            this.state.engine_size_task = None;
+                        }
+                        building
+                    })
+                    .unwrap_or(true);
+                if building {
+                    // It started while the folder was being picked.
+                    tracing::warn!("Not moving {}: it is being built", path.display());
+                    return;
+                }
                 let result: Result<PathBuf, String> = cx
                     .background_executor()
                     .spawn(async move {
@@ -1348,6 +1370,9 @@ impl EntryScreen {
                     let _ = entity.update(cx, |this, cx| {
                         match result {
                             Ok(destination) => {
+                                this.state.download_manager_view.update(cx, |view, _| {
+                                    view.folder_moved(&source, &destination)
+                                });
                                 if is_src {
                                     this.state.src_engine_path = Some(destination.clone());
                                     if let Err(error) = std::fs::write(
