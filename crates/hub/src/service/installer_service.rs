@@ -1876,7 +1876,7 @@ fn stream_cargo_json(
                             .unwrap_or(false);
                         let mut p = progress.lock();
                         p.finished = true;
-                        if !success {
+                        if !success && !p.stopped {
                             p.error = Some(
                                 p.logs
                                     .last()
