@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use ui::{v_flex, ActiveTheme as _, TitleBar};
+use ui::{notification::Notification, v_flex, ActiveTheme as _, ContextModal as _, TitleBar};
 
 /// Hosts the upstream `ModernSettingsScreen` inside a hub-owned OS window.
 ///
@@ -17,7 +17,8 @@ pub struct HubSettingsWindow {
 impl HubSettingsWindow {
     pub fn new(project_path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Populate the settings schema registry before rendering.
-        engine_state::register_default_settings();
+        crate::service::settings_schema::register(engine_state::global_config());
+        crate::service::saved_settings::load(project_path.as_deref());
         let screen =
             cx.new(|cx| ui_settings::ModernSettingsScreen::new(project_path.clone(), window, cx));
         Self {
@@ -76,15 +77,43 @@ fn secondary_window_options(width: f32, height: f32) -> WindowOptions {
     window_manager::default_window_options(width, height)
 }
 
-/// Open a settings window. With `Some(path)` it is scoped to that project's
+/// The settings window that was opened last, and its project.
+struct LastSettingsWindow(AnyWindowHandle, Option<PathBuf>);
+
+impl Global for LastSettingsWindow {}
+
+/// Open a settings window, or show the one that is open: the settings are
+/// shared by the whole process, so a second window would replace what the first
+/// one shows, and saving there would write it. With `Some(path)` it is scoped to that project's
 /// `.pulsar` TOML settings; with `None` it edits global editor settings.
 pub fn open_settings_window(project_path: Option<PathBuf>, cx: &mut App) {
+    let last = cx
+        .try_global::<LastSettingsWindow>()
+        .map(|last| (last.0, last.1 != project_path));
+    if let Some((open, for_another)) = last {
+        let shown = open.update(cx, |_, window, cx| {
+            window.activate_window();
+            if for_another {
+                window.push_notification(
+                    Notification::info("Close this window first to open other settings."),
+                    cx,
+                );
+            }
+        });
+        // An error means that it was closed.
+        if shown.is_ok() {
+            return;
+        }
+    }
     let options = secondary_window_options(1200.0, 700.0);
-    cx.open_window(options, |window, cx| {
-        let entry = cx.new(|cx| HubSettingsWindow::new(project_path, window, cx));
-        cx.new(|cx| ui::Root::new(entry.into(), window, cx))
-    })
-    .expect("Failed to open settings window");
+    let project = project_path.clone();
+    let opened = cx
+        .open_window(options, |window, cx| {
+            let entry = cx.new(|cx| HubSettingsWindow::new(project_path, window, cx));
+            cx.new(|cx| ui::Root::new(entry.into(), window, cx))
+        })
+        .expect("Failed to open settings window");
+    cx.set_global(LastSettingsWindow(opened.into(), project));
 }
 
 /// Open a git manager window rooted at the given project path.

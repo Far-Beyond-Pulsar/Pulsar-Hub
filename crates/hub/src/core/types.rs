@@ -20,13 +20,111 @@ pub struct ReleaseNotesModal {
 pub struct EnginePrompt {
     pub project_name: String,
     pub project_path: String,
+    /// The version the project asks for; empty when it names none.
     pub required: String,
+    /// Opened to pick another version, not because an engine is missing.
+    pub switching: bool,
     /// Whether the list of other engine versions is open.
     pub choosing: bool,
     /// The version picked from that list, awaiting the final warning.
     pub switch_to: Option<crate::service::engine_switch::EngineChoice>,
     /// Why the last switch failed.
     pub error: Option<String>,
+}
+
+/// What a project is busy with, shown on the project itself.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProjectActivity {
+    /// The engine is being built for it. `fraction` is unknown at first.
+    Building { fraction: Option<f32>, step: String },
+    /// It did not open; the reason.
+    Failed(String),
+    /// Its editor is running.
+    Running,
+}
+
+/// The local engine checkout being built, or whose last build failed. The Downloads panel lists it.
+#[derive(Clone)]
+pub struct SrcBuild {
+    pub src: PathBuf,
+    /// What to open once built: projects, or the engine alone for `None`.
+    pub open: Vec<Option<PathBuf>>,
+    pub progress: Arc<parking_lot::Mutex<crate::service::installer_service::BuildProgress>>,
+    /// Why it failed; `None` while it runs.
+    pub error: Option<String>,
+}
+
+impl SrcBuild {
+    pub fn new(src: PathBuf, open: Vec<Option<PathBuf>>) -> Self {
+        Self {
+            src,
+            open,
+            progress: Default::default(),
+            error: None,
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.error.is_none()
+    }
+
+    /// Open `target` too when the build is done.
+    pub fn also_open(&mut self, target: Option<PathBuf>) {
+        if !self.open.contains(&target) {
+            self.open.push(target);
+        }
+    }
+
+    /// How the build stands for `project`, if it is one of those to open.
+    pub fn activity_of(&self, project: &std::path::Path) -> Option<ProjectActivity> {
+        if !self.open.iter().flatten().any(|p| p == project) {
+            return None;
+        }
+        Some(match &self.error {
+            Some(error) => ProjectActivity::Failed(error.clone()),
+            None => {
+                let p = self.progress.lock();
+                ProjectActivity::Building {
+                    fraction: p.fraction(),
+                    step: p.current.clone(),
+                }
+            }
+        })
+    }
+
+    /// Do not open `target` after all. The build stops when nothing is left to open.
+    pub fn no_longer_open(&mut self, target: &Option<PathBuf>) {
+        let before = self.open.len();
+        self.open.retain(|t| t != target);
+        if self.open.is_empty() && before > 0 {
+            crate::service::installer_service::stop_build(&self.progress);
+        }
+    }
+
+    /// The folder `from`, a project or the checkout, is now at `to`.
+    pub fn folder_moved(&mut self, from: &std::path::Path, to: &std::path::Path) {
+        let paths = self.open.iter_mut().flatten();
+        for path in paths.chain(std::iter::once(&mut self.src)) {
+            if path.as_path() == from {
+                *path = to.to_path_buf();
+            }
+        }
+    }
+
+    /// What happens when the build is done.
+    pub fn outcome(&self) -> String {
+        let projects: Vec<String> = self
+            .open
+            .iter()
+            .flatten()
+            .map(|p| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned())
+            .collect();
+        if projects.is_empty() {
+            "The engine starts when it is ready".to_string()
+        } else {
+            format!("Opens {} when it is ready", projects.join(", "))
+        }
+    }
 }
 
 // ── Navigation ────────────────────────────────────────────────────────────
@@ -308,7 +406,10 @@ pub struct DownloadItem {
 impl DownloadItem {
     pub fn label(&self) -> String {
         match &self.kind {
-            DownloadKind::EngineVersion { version } => format!("Engine v{}", version),
+            DownloadKind::EngineVersion { version } => format!(
+                "Engine {}",
+                crate::service::installer_service::version_label(version)
+            ),
             DownloadKind::TemplateClone { name } => format!("Template: {}", name),
         }
     }

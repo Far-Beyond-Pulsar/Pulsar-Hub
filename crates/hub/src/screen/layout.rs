@@ -37,14 +37,14 @@ pub fn render_layout(
         .into_any_element();
     }
 
-    if screen.state.ui.building_src {
-        return crate::screen::views::render_src_build_overlay(screen, cx).into_any_element();
-    }
-
     let view = screen.state.ui.view;
-    let active_downloads = screen.state.download_manager_view.read(cx).active_count();
+    let downloads = screen.state.download_manager_view.read(cx);
+    let active_downloads = downloads.active_count();
+    let src_build_summary = downloads.src_build_summary();
     let accent_color = cx.theme().accent;
     let bg_color = cx.theme().background;
+    let muted_color = cx.theme().muted_foreground;
+    let danger_color = cx.theme().danger;
 
     v_flex()
         .size_full()
@@ -82,6 +82,19 @@ pub fn render_layout(
                                             .compact()
                                             .ghost()
                                             .tooltip("Downloads")
+                                            .when_some(src_build_summary, |this, (text, failed)| {
+                                                this.child(
+                                                    div()
+                                                        .ml_1()
+                                                        .text_xs()
+                                                        .text_color(if failed {
+                                                            danger_color
+                                                        } else {
+                                                            muted_color
+                                                        })
+                                                        .child(text),
+                                                )
+                                            })
                                             .when(has_active, |this| {
                                                 this.child(
                                                     div()

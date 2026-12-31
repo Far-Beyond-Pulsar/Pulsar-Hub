@@ -76,7 +76,10 @@ pub fn render_version_detail(
                                 .text_2xl()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(theme.foreground)
-                                .child(format!("Engine v{}", detail.version)),
+                                .child(format!(
+                                    "Engine {}",
+                                    crate::service::installer_service::version_label(&detail.version)
+                                )),
                         )
                         .child(
                             div()

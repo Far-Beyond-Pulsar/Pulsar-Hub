@@ -28,7 +28,7 @@ The Pulsar editor no longer embeds a project browser or launcher. **The engine b
 ## What the Hub does
 
 ### Projects
-- **Recent Projects** grid with thumbnails, live search/filter, and right-click actions.
+- **Recent Projects** grid with thumbnails, live search/filter, and right-click actions, including **Switch Engine Version** (installed engines, your source build, or a release to download).
 - **New Project** wizard that scaffolds the directory layout, writes `Pulsar.toml`, and `git init`s the repo.
 - **Templates** gallery — clone a starter project straight from GitHub.
 - **Clone from Git** — clone any repository and register it as a project, with an upstream-remote prompt for forks.
@@ -36,7 +36,7 @@ The Pulsar editor no longer embeds a project browser or launcher. **The engine b
 ### Engine version management
 - Browse official releases by channel (**Stable / Nightly**, multiple source repos), read release notes, install/uninstall any version side-by-side.
 - Installs land in `%LOCALAPPDATA%\Programs\Pulsar\<version>` on Windows, `/Applications/Pulsar` on macOS, `~/.local/share/pulsar/<version>` on Linux.
-- **Source builds**: point the Hub at a local checkout of Pulsar-Native (the special `src` version) and it will run `cargo build --release` with a live progress overlay, then launch the result.
+- **Source builds**: point the Hub at a local checkout of Pulsar-Native (the special `src` version) and it builds the editor with every plugin linked in, as the engine's `just run-linked` does (`just` itself is not needed), shows the progress on the project and in the Downloads panel, where the build can also be stopped, then launches the result from the checkout.
 - Per-project auto-install: opening a project pinned to an engine you don't have prompts to fetch it automatically.
 
 ### Launching projects
