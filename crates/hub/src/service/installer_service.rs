@@ -208,6 +208,14 @@ pub fn installed_versions_with_src(src: Option<&std::path::Path>) -> Vec<Install
     versions
 }
 
+/// The newest downloaded engine. The source build is left out: it has to be
+/// built before it can start, so it cannot be launched from its folder.
+pub fn newest_release_install(installed: &[InstalledVersion]) -> Option<&InstalledVersion> {
+    installed
+        .iter()
+        .find(|v| !v.metadata.version.eq_ignore_ascii_case("src"))
+}
+
 pub fn any_installed_satisfies(installed: &[InstalledVersion], required: &str) -> bool {
     installed
         .iter()
@@ -2055,6 +2063,28 @@ mod install_layout_tests {
         let plist = std::fs::read_to_string(app_info).unwrap();
         assert!(plist.contains("Pulsar 0.3.2"));
         assert!(plist.contains("com.far-beyond-pulsar.engine.v0_3_2"));
+    }
+}
+
+#[cfg(test)]
+mod newest_install_tests {
+    use super::*;
+
+    #[test]
+    fn the_source_build_is_not_launched_as_an_install() {
+        let engine = |version: &str| InstalledVersion {
+            metadata: PulsarInstallMetadata {
+                version: version.to_string(),
+                install_date: String::new(),
+                install_path: PathBuf::from(version),
+            },
+            disk_size_bytes: None,
+            update_available: false,
+        };
+        let installed = [engine("src"), engine("0.3.0"), engine("0.2.0")];
+        let newest = newest_release_install(&installed).unwrap();
+        assert_eq!(newest.metadata.version, "0.3.0");
+        assert!(newest_release_install(&installed[..1]).is_none());
     }
 }
 
