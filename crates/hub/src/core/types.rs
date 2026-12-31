@@ -308,7 +308,10 @@ pub struct DownloadItem {
 impl DownloadItem {
     pub fn label(&self) -> String {
         match &self.kind {
-            DownloadKind::EngineVersion { version } => format!("Engine v{}", version),
+            DownloadKind::EngineVersion { version } => format!(
+                "Engine {}",
+                crate::service::installer_service::version_label(version)
+            ),
             DownloadKind::TemplateClone { name } => format!("Template: {}", name),
         }
     }

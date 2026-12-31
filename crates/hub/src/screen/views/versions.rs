@@ -160,7 +160,7 @@ fn render_installed_grid(
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(theme.foreground)
                                 .truncate()
-                                .child(format!("v{}", version)),
+                                .child(installer_service::version_label(&version)),
                         )
                         .child(
                             v_flex()
