@@ -1376,6 +1376,8 @@ pub struct BuildProgress {
     /// True once the cargo process has exited.
     pub finished: bool,
     pub error: Option<String>,
+    /// The first error in the output and where it is, kept when the log drops it.
+    pub first_error: Option<String>,
 }
 
 impl Default for BuildProgress {
@@ -1388,6 +1390,7 @@ impl Default for BuildProgress {
             crates: std::collections::HashSet::new(),
             finished: false,
             error: None,
+            first_error: None,
         }
     }
 }
@@ -1418,6 +1421,8 @@ pub fn compile_engine_src_with_progress(
         .args(src_build_args(src))
         .arg("--message-format=json-render-diagnostics")
         .current_dir(src)
+        // Color codes would end up in the log and hide the errors in it.
+        .env("CARGO_TERM_COLOR", "never")
         .stdin(S::null())
         .stdout(S::piped())
         .stderr(S::piped())
@@ -1465,7 +1470,7 @@ pub fn compile_engine_src_with_progress(
     let mut p = progress.lock();
     p.finished = true;
     if !status.success() {
-        let msg = build_failure_message(&p.logs);
+        let msg = build_failure_message(&p);
         p.error = Some(msg.clone());
         return Err(msg);
     }
@@ -1486,10 +1491,11 @@ pub fn compile_engine_src_with_progress(
 
 /// The first error in a failed build's output: cargo's last line only says that
 /// something did not compile.
-fn build_failure_message(logs: &[String]) -> String {
-    logs.iter()
-        .find(|log| log.starts_with("error"))
-        .or_else(|| logs.last())
+fn build_failure_message(progress: &BuildProgress) -> String {
+    progress
+        .first_error
+        .as_ref()
+        .or_else(|| progress.logs.last())
         .cloned()
         .unwrap_or_else(|| "cargo build failed".to_string())
 }
@@ -1665,6 +1671,14 @@ fn push_log(progress: &Arc<Mutex<BuildProgress>>, line: String) {
 }
 
 fn push_log_locked(p: &mut BuildProgress, line: String) {
+    match &mut p.first_error {
+        None if line.starts_with("error") => p.first_error = Some(line.clone()),
+        // The line after an error says where it is.
+        Some(error) if line.starts_with("-->") && p.logs.last() == Some(&*error) => {
+            error.push_str(&format!("\n{line}"));
+        }
+        _ => {}
+    }
     p.logs.push(line);
     if p.logs.len() > MAX_BUILD_LOGS {
         let excess = p.logs.len() - MAX_BUILD_LOGS;
@@ -1999,15 +2013,22 @@ mod install_layout_tests {
 
     #[test]
     fn a_failed_build_reports_its_first_error() {
-        let logs = [
-            "Compiled serde",
-            "error[E0308]: mismatched types\n --> src/lib.rs:1:1",
-            "error: could not compile `engine` (lib) due to 1 previous error",
-        ]
-        .map(String::from);
-        assert_eq!(build_failure_message(&logs), logs[1]);
-        assert_eq!(build_failure_message(&logs[..1]), logs[0]);
-        assert_eq!(build_failure_message(&[]), "cargo build failed");
+        let mut progress = BuildProgress::default();
+        assert_eq!(build_failure_message(&progress), "cargo build failed");
+        push_log_locked(&mut progress, "Compiled serde".into());
+        assert_eq!(build_failure_message(&progress), "Compiled serde");
+        push_log_locked(&mut progress, "error[E0308]: mismatched types".into());
+        push_log_locked(&mut progress, "--> src/lib.rs:1:1".into());
+        // More than the log keeps.
+        for _ in 0..MAX_BUILD_LOGS {
+            push_log_locked(&mut progress, "warning: unused variable".into());
+            push_log_locked(&mut progress, "--> src/lib.rs:2:2".into());
+        }
+        push_log_locked(&mut progress, "error: could not compile `engine`".into());
+        assert_eq!(
+            build_failure_message(&progress),
+            "error[E0308]: mismatched types\n--> src/lib.rs:1:1"
+        );
     }
 
     #[test]
@@ -2028,6 +2049,7 @@ mod install_layout_tests {
         let error = compile_engine_src_with_progress(checkout.path(), progress.clone())
             .expect_err("the crate does not compile");
         assert!(error.contains("missing_function"), "{error}");
+        assert!(error.contains("main.rs:1:"), "{error}");
         assert_eq!(progress.lock().error.as_deref(), Some(error.as_str()));
     }
 
