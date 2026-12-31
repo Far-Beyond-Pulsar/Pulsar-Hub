@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use walkdir::WalkDir;
 
-use crate::service::src_stamp::SrcStamp;
+use crate::service::build_stamp::SrcStamp;
 
 // ── Data Types ──────────────────────────────────────────────────────────────
 
@@ -1595,7 +1595,21 @@ fn src_recipe(src: &Path) -> String {
         .output()
         .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
         .unwrap_or_default();
-    format!("{}\n{compiler}", src_build_args(src).join(" "))
+    // What cargo and the engine's build scripts read from the environment.
+    let mut settings: Vec<String> = std::env::vars_os()
+        .map(|(name, value)| format!("{}={}", name.to_string_lossy(), value.to_string_lossy()))
+        .filter(|setting| {
+            ["RUSTFLAGS", "RUSTC", "CARGO_ENCODED_", "CARGO_BUILD_", "CARGO_PROFILE_", "PULSAR_"]
+                .iter()
+                .any(|prefix| setting.starts_with(prefix))
+        })
+        .collect();
+    settings.sort();
+    format!(
+        "{}\n{compiler}{}",
+        src_build_args(src).join(" "),
+        settings.join("\n")
+    )
 }
 
 /// The first error in a failed build's output: cargo's last line only says that
