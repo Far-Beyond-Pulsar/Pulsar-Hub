@@ -1341,13 +1341,17 @@ fn version_identifier(version: &str) -> String {
 
 // TODO: Ensure the launched instance doesnt also open a shell window on Windows. This is a known issue and may require a different approach to launching the executable on Windows.
 pub fn launch_engine(install_dir: &Path) -> Result<(), String> {
-    launch_engine_inner(install_dir, None)
+    launch_engine_inner(install_dir, None).map(|_| ())
 }
 
 /// Launch the installed engine, using a `pulsar://open_project/<encoded>`
 /// URI argument so it instantly opens `project`.
-pub fn launch_engine_for_project(install_dir: &Path, project: &Path) -> Result<(), String> {
-    launch_engine_inner(install_dir, Some(project))
+pub fn launch_engine_for_project(
+    install_dir: &Path,
+    project: &Path,
+) -> Result<std::process::Child, String> {
+    launch_engine_inner(install_dir, Some(project))?
+        .ok_or_else(|| "The engine was started without the project".to_string())
 }
 
 /// Launch the editor built from the checkout `src`, with `project` if given.
@@ -1357,7 +1361,7 @@ pub fn launch_src_engine(
     binary: &Path,
     src: &Path,
     project: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<std::process::Child, String> {
     launch_binary(binary, src, project, &src_flags_dir(src))
 }
 
@@ -1377,6 +1381,10 @@ pub struct BuildProgress {
     pub crates: std::collections::HashSet<String>,
     /// True once the cargo process has exited.
     pub finished: bool,
+    /// Set by [`stop_build`].
+    pub stopped: bool,
+    /// The cargo process, while it runs.
+    pid: Option<u32>,
     pub error: Option<String>,
     /// The first error in the output and where it is, kept when the log drops it.
     pub first_error: Option<String>,
@@ -1391,6 +1399,8 @@ impl Default for BuildProgress {
             logs: Vec::new(),
             crates: std::collections::HashSet::new(),
             finished: false,
+            stopped: false,
+            pid: None,
             error: None,
             first_error: None,
         }
@@ -1419,6 +1429,7 @@ pub fn compile_engine_src_with_progress(
 
     tracing::info!("Building engine from source at {:?}", src);
 
+    progress.lock().current = "Checking for changes".to_string();
     let started = std::time::SystemTime::now();
     let release = src_release_dir(src);
     let recipe = src_recipe(src);
@@ -1438,7 +1449,14 @@ pub fn compile_engine_src_with_progress(
         .unwrap_or(0);
     progress.lock().total = total;
 
-    let mut child = match toolchain_command("cargo", src)
+    let mut cargo = toolchain_command("cargo", src);
+    #[cfg(unix)]
+    {
+        // A group of its own, so that stopping reaches the compilers too.
+        use std::os::unix::process::CommandExt;
+        cargo.process_group(0);
+    }
+    let mut child = match cargo
         .arg("build")
         .arg("--release")
         .args(src_build_args(src))
@@ -1459,6 +1477,15 @@ pub fn compile_engine_src_with_progress(
         }
     };
 
+    let stopped_already = {
+        let mut p = progress.lock();
+        p.pid = Some(child.id());
+        p.stopped
+    };
+    if stopped_already {
+        stop_build(&progress);
+    }
+
     let mut readers = Vec::new();
     // stdout carries the machine-readable JSON messages (crate artifacts,
     // rendered diagnostics, build-finished).
@@ -1472,7 +1499,9 @@ pub fn compile_engine_src_with_progress(
         readers.push(std::thread::spawn(move || stream_cargo_text(stderr, &p)));
     }
 
-    let status = match child.wait() {
+    let status = child.wait();
+    progress.lock().pid = None;
+    let status = match status {
         Ok(s) => s,
         Err(e) => {
             let mut p = progress.lock();
@@ -1491,6 +1520,9 @@ pub fn compile_engine_src_with_progress(
 
     let mut p = progress.lock();
     p.finished = true;
+    if p.stopped {
+        return Err("The build was stopped".to_string());
+    }
     if !status.success() {
         let msg = build_failure_message(&p);
         p.error = Some(msg.clone());
@@ -1513,6 +1545,38 @@ pub fn compile_engine_src_with_progress(
         }
     }
     Err("cargo build succeeded but produced binary could not be found".to_string())
+}
+
+/// Stops a build with everything it started. What it compiled so far is kept for the next one.
+pub fn stop_build(progress: &Mutex<BuildProgress>) {
+    let mut p = progress.lock();
+    p.stopped = true;
+    let Some(pid) = p.pid.take() else {
+        return;
+    };
+    // `Child::kill` would end only the first process and leave the compilers running.
+    #[cfg(windows)]
+    let mut kill = {
+        use std::os::windows::process::CommandExt;
+        let mut kill = std::process::Command::new("taskkill");
+        kill.args(["/T", "/F", "/PID", &pid.to_string()])
+            .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        kill
+    };
+    #[cfg(not(windows))]
+    let mut kill = {
+        let mut kill = std::process::Command::new("kill");
+        kill.args(["-TERM", "--", &format!("-{pid}")]);
+        kill
+    };
+    let killed = kill
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Err(e) = killed {
+        tracing::error!("Could not stop the build: {e}");
+    }
 }
 
 /// `cargo` or `rustc` as the checkout asks for it. A Hub started by `cargo run` inherits the
@@ -1785,7 +1849,11 @@ pub fn src_flags_dir(src: &Path) -> PathBuf {
         .unwrap_or_else(|| src.to_path_buf())
 }
 
-fn launch_engine_inner(install_dir: &Path, project: Option<&Path>) -> Result<(), String> {
+/// Gives the engine's process, or `None` when macOS opened the app bundle instead.
+fn launch_engine_inner(
+    install_dir: &Path,
+    project: Option<&Path>,
+) -> Result<Option<std::process::Child>, String> {
     // On macOS prefer launching the `.app` bundle when there is no project to
     // pass (bundle launches via `open` can't take CLI args).
     #[cfg(target_os = "macos")]
@@ -1796,7 +1864,9 @@ fn launch_engine_inner(install_dir: &Path, project: Option<&Path>) -> Result<(),
             install_dir.join("pulsar.app")
         };
         if bundle.join("Contents/Info.plist").is_file() {
-            return open::that(&bundle).map_err(|e| e.to_string());
+            return open::that(&bundle)
+                .map(|()| None)
+                .map_err(|e| e.to_string());
         }
     }
 
@@ -1832,7 +1902,7 @@ fn launch_engine_inner(install_dir: &Path, project: Option<&Path>) -> Result<(),
         return Err(format!("Binary not found in {}", install_dir.display()));
     };
 
-    launch_binary(&exe, &engine_dir, project, install_dir)
+    launch_binary(&exe, &engine_dir, project, install_dir).map(Some)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -1868,7 +1938,7 @@ fn launch_binary(
     current_dir: &Path,
     project: Option<&Path>,
     flags_dir: &Path,
-) -> Result<(), String> {
+) -> Result<std::process::Child, String> {
     // The engine does not accept a positional project path. It opens projects
     // via the `pulsar://open_project/<url-encoded-path>` URI scheme.
     let project_arg: Option<String> = project.map(|p| {
@@ -1893,7 +1963,7 @@ fn launch_binary(
         cmd.creation_flags(0x0000_0008 | 0x0000_0200);
     }
     crate::service::launch_flags::LaunchFlags::apply_env(flags_dir, &mut cmd);
-    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+    cmd.spawn().map_err(|e| e.to_string())
 }
 
 // ── Internals ───────────────────────────────────────────────────────────────
@@ -2102,6 +2172,47 @@ mod install_layout_tests {
         std::fs::write(&main, "fn main() { println!(); }\n").unwrap();
         assert_eq!(build(), 1);
         assert_eq!(build(), 0);
+    }
+
+    #[test]
+    fn a_stopped_build_ends_with_what_it_started() {
+        let checkout = tempfile::tempdir().unwrap();
+        std::fs::create_dir(checkout.path().join("src")).unwrap();
+        for (file, text) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"slow\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+            ),
+            ("src/main.rs", "fn main() {}\n"),
+            (
+                "build.rs",
+                "fn main() {\n    std::fs::write(\"started\", \"\").unwrap();\n    \
+                 std::thread::sleep(std::time::Duration::from_secs(15));\n    \
+                 std::fs::write(\"survived\", \"\").unwrap();\n}\n",
+            ),
+        ] {
+            std::fs::write(checkout.path().join(file), text).unwrap();
+        }
+        let progress = Arc::new(Mutex::new(BuildProgress::default()));
+        let build = {
+            let (src, progress) = (checkout.path().to_path_buf(), progress.clone());
+            std::thread::spawn(move || compile_engine_src_with_progress(&src, progress))
+        };
+        let begun = Instant::now();
+        while !checkout.path().join("started").exists() {
+            assert!(begun.elapsed().as_secs() < 60, "the build did not start");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let stopped = Instant::now();
+        stop_build(&progress);
+        assert!(build.join().unwrap().is_err());
+        assert!(stopped.elapsed().as_secs() < 12, "cargo went on");
+        assert!(progress.lock().error.is_none());
+        // The build script is a process of its own, two below the one the Hub started.
+        while stopped.elapsed().as_secs() < 17 {
+            assert!(!checkout.path().join("survived").exists());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
     }
 
     #[test]

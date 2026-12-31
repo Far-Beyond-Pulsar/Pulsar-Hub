@@ -29,6 +29,17 @@ pub struct EnginePrompt {
     pub error: Option<String>,
 }
 
+/// What a project is busy with, shown on the project itself.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProjectActivity {
+    /// The engine is being built for it. `fraction` is unknown at first.
+    Building { fraction: Option<f32>, step: String },
+    /// It did not open; the reason.
+    Failed(String),
+    /// Its editor is running.
+    Running,
+}
+
 /// The local engine checkout being built, or whose last build failed. The Downloads panel lists it.
 #[derive(Clone)]
 pub struct SrcBuild {
@@ -58,6 +69,32 @@ impl SrcBuild {
     pub fn also_open(&mut self, target: Option<PathBuf>) {
         if !self.open.contains(&target) {
             self.open.push(target);
+        }
+    }
+
+    /// How the build stands for `project`, if it is one of those to open.
+    pub fn activity_of(&self, project: &std::path::Path) -> Option<ProjectActivity> {
+        if !self.open.iter().flatten().any(|p| p == project) {
+            return None;
+        }
+        Some(match &self.error {
+            Some(error) => ProjectActivity::Failed(error.clone()),
+            None => {
+                let p = self.progress.lock();
+                ProjectActivity::Building {
+                    fraction: p.fraction(),
+                    step: p.current.clone(),
+                }
+            }
+        })
+    }
+
+    /// Do not open `target` after all. The build stops when nothing is left to open.
+    pub fn no_longer_open(&mut self, target: &Option<PathBuf>) {
+        let before = self.open.len();
+        self.open.retain(|t| t != target);
+        if self.open.is_empty() && before > 0 {
+            crate::service::installer_service::stop_build(&self.progress);
         }
     }
 
