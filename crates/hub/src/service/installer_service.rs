@@ -235,6 +235,60 @@ pub fn any_installed_satisfies(installed: &[InstalledVersion], required: &str) -
         .any(|v| installed_satisfies(&v.metadata.version, required))
 }
 
+/// The newest installed engine that satisfies `required`, when several are installed side by side.
+pub fn newest_satisfying<'a>(
+    installed: &'a [InstalledVersion],
+    required: &str,
+) -> Option<&'a InstalledVersion> {
+    installed
+        .iter()
+        .filter(|v| installed_satisfies(&v.metadata.version, required))
+        .max_by(|a, b| {
+            parse_version(&a.metadata.version).cmp(&parse_version(&b.metadata.version))
+        })
+}
+
+/// The releases of the selected channels, one per tag, newest first.
+pub fn releases_for_channels(
+    sources: &[ChannelSource],
+    channels: &[ReleaseChannel],
+) -> Vec<GitHubRelease> {
+    let mut out: Vec<GitHubRelease> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for source in sources {
+        for release in &source.fetched {
+            let included = channels
+                .iter()
+                .any(|ch| ch.repo() == source.repo && ch.includes(release));
+            if included && seen.insert(release.tag_name.clone()) {
+                out.push(release.clone());
+            }
+        }
+    }
+    sort_releases_newest_first(&mut out);
+    out
+}
+
+/// The release to install for a project that requires `required`, from `releases` sorted
+/// newest first: the exact tag if listed, else the first one new enough that has a download
+/// for this platform. A `nightly-…` requirement only ever matches its exact tag.
+pub fn pick_release_tag(releases: &[GitHubRelease], required: &str) -> Option<String> {
+    if let Some(release) = releases.iter().find(|r| r.tag_name == required) {
+        return Some(release.tag_name.clone());
+    }
+    if required.to_lowercase().starts_with("nightly-") {
+        return None;
+    }
+    let min = required_min_version(required)?;
+    releases
+        .iter()
+        .find(|r| {
+            find_platform_asset(r).is_some()
+                && parse_version(&r.tag_name).is_some_and(|v| v >= min)
+        })
+        .map(|r| r.tag_name.clone())
+}
+
 /// Sort `releases` newest-first by their publish date.
 pub fn sort_releases_newest_first(releases: &mut Vec<GitHubRelease>) {
     releases.sort_by(|a, b| release_date_millis(b).cmp(&release_date_millis(a)));
@@ -259,14 +313,19 @@ pub enum VersionInstallState {
 // ── Scan Installed Versions ─────────────────────────────────────────────────
 
 pub fn scan_installed_versions() -> Vec<InstalledVersion> {
+    scan_roots(&platform_search_roots())
+}
+
+/// The engines found directly in `roots` or one folder below them, newest install first.
+fn scan_roots(roots: &[PathBuf]) -> Vec<InstalledVersion> {
     let mut results = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
-    for root in platform_search_roots() {
+    for root in roots {
         if !root.exists() {
             continue;
         }
-        for entry in WalkDir::new(&root)
+        for entry in WalkDir::new(root)
             .max_depth(2)
             .into_iter()
             .filter_map(|e| e.ok())
@@ -287,7 +346,7 @@ pub fn scan_installed_versions() -> Vec<InstalledVersion> {
                 }
             }
         }
-        if let Some(ver) = try_load_from_dir(&root) {
+        if let Some(ver) = try_load_from_dir(root) {
             let key = canonical_or_same(&ver.metadata.install_path);
             if seen.insert(key) {
                 results.push(ver);
@@ -437,6 +496,17 @@ pub const RELEASES_PER_PAGE: u32 = 30;
 
 /// Fetch one page of releases from a given `owner/repo` slug.
 pub fn fetch_repo_releases_blocking(repo: &str, page: u32) -> Result<Vec<GitHubRelease>, String> {
+    fetch_releases_from(GITHUB_API, repo, page, std::time::Duration::from_secs(2))
+}
+
+/// [`fetch_repo_releases_blocking`] against the API at `api`, waiting `retry_delay` times the
+/// attempt number between tries.
+fn fetch_releases_from(
+    api: &str,
+    repo: &str,
+    page: u32,
+    retry_delay: std::time::Duration,
+) -> Result<Vec<GitHubRelease>, String> {
     use std::time::Duration;
 
     let client = reqwest_client::apply_bundled_tls_blocking(reqwest::blocking::Client::builder())
@@ -448,25 +518,26 @@ pub fn fetch_repo_releases_blocking(repo: &str, page: u32) -> Result<Vec<GitHubR
 
     let url = format!(
         "{}/{}/releases?page={}&per_page={}",
-        GITHUB_API, repo, page, RELEASES_PER_PAGE
+        api, repo, page, RELEASES_PER_PAGE
     );
     let mut last_err = String::new();
-    for attempt in 1..=3 {
+    for attempt in 1..=3u32 {
         match client.get(&url).send() {
             Ok(resp) if resp.status().is_success() => {
                 return resp.json::<Vec<GitHubRelease>>().map_err(|e| e.to_string());
             }
             Ok(resp) if resp.status().is_server_error() => {
-                last_err = format!("HTTP {} (attempt {}/3)", resp.status(), attempt);
-                std::thread::sleep(Duration::from_secs(2 * attempt as u64));
+                last_err = crate::service::download::describe_status(resp.status());
             }
             Ok(resp) => {
-                return Err(format!("HTTP {}", resp.status()));
+                return Err(crate::service::download::describe_status(resp.status()));
             }
             Err(e) => {
-                last_err = format!("{} (attempt {}/3)", e, attempt);
-                std::thread::sleep(Duration::from_secs(2 * attempt as u64));
+                last_err = crate::service::download::describe_error(&e);
             }
+        }
+        if attempt < 3 {
+            std::thread::sleep(retry_delay * attempt);
         }
     }
     Err(last_err)
@@ -1086,8 +1157,20 @@ fn download_asset_with_progress(
     Ok(())
 }
 
-pub fn remove_version(dir: &Path) -> Result<(), String> {
+/// Delete the engine installed at `dir`. Refuses while one of `projects` is stored inside it,
+/// because deleting the engine would delete the project with it.
+pub fn remove_version(dir: &Path, projects: &[PathBuf]) -> Result<(), String> {
     if dir.exists() {
+        let engine = canonical_or_same(dir);
+        if let Some(project) = projects
+            .iter()
+            .find(|project| canonical_or_same(project).starts_with(&engine))
+        {
+            return Err(format!(
+                "The project at {} is inside this engine's folder. Move it out before removing the engine.",
+                project.display()
+            ));
+        }
         std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -2109,5 +2192,282 @@ mod install_size_tests {
         assert_eq!(measure_install_size(dir.path(), &cancel), Some(7));
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(measure_install_size(dir.path(), &cancel), None);
+    }
+}
+
+#[cfg(test)]
+mod engine_selection_tests {
+    use super::*;
+
+    fn engine(version: &str) -> InstalledVersion {
+        InstalledVersion {
+            metadata: PulsarInstallMetadata {
+                version: version.to_string(),
+                install_date: String::new(),
+                install_path: PathBuf::from(version),
+            },
+            disk_size_bytes: None,
+            update_available: false,
+        }
+    }
+
+    /// A release with a download every supported platform can use, published on day `day`.
+    fn release(tag: &str, day: u32) -> GitHubRelease {
+        let (os, arch, ext) = platform_info();
+        let arch = if os == "macos" && arch == "aarch64" {
+            "arm64".to_string()
+        } else {
+            arch
+        };
+        GitHubRelease {
+            tag_name: tag.to_string(),
+            name: tag.to_string(),
+            body: String::new(),
+            assets: vec![GitHubAsset {
+                name: format!("pulsar-{os}-{arch}.{ext}"),
+                browser_download_url: format!("https://example.invalid/{tag}"),
+                size: 1,
+                digest: None,
+            }],
+            prerelease: false,
+            published_at: format!("2026-01-{day:02}T00:00:00Z"),
+        }
+    }
+
+    #[test]
+    fn versions_compare_by_number_and_a_requirement_is_a_minimum() {
+        assert_eq!(parse_version("v0.10.1"), Some((0, 10, 1)));
+        assert_eq!(parse_version("1.2"), Some((1, 2, 0)));
+        assert_eq!(parse_version("nightly-abc"), None);
+        assert!(installed_satisfies("0.10.0", ">0.9.0"));
+        assert!(installed_satisfies("v0.9.0", "0.9.0"));
+        assert!(!installed_satisfies("0.8.9", "0.9"));
+        assert!(installed_satisfies("src", "SRC"));
+        assert!(!installed_satisfies("1.0.0", "src"));
+        assert!(installed_satisfies("nightly-abc", "nightly-abc"));
+        assert!(!installed_satisfies("nightly-abd", "nightly-abc"));
+        assert!(!installed_satisfies("9.0.0", "nightly-abc"));
+        assert!(!installed_satisfies("0.9.0", "latest"));
+    }
+
+    #[test]
+    fn the_newest_of_several_installed_engines_is_chosen() {
+        let installed = [
+            engine("0.9.0"),
+            engine("0.10.0"),
+            engine("nightly-abc"),
+            engine("0.2.0"),
+        ];
+        let pick =
+            |required| newest_satisfying(&installed, required).map(|v| v.metadata.version.as_str());
+        assert_eq!(pick("0.1.0"), Some("0.10.0"));
+        assert_eq!(pick("nightly-abc"), Some("nightly-abc"));
+        assert_eq!(pick("0.11.0"), None);
+        assert_eq!(pick("src"), None);
+    }
+
+    #[test]
+    fn every_engine_below_the_search_roots_is_listed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        for (folder, version) in [("0.9.0", "0.9.0"), ("0.10.0", "0.10.0")] {
+            let engine = dir.path().join(folder);
+            std::fs::create_dir(&engine).unwrap();
+            std::fs::write(engine.join("pulsar"), b"engine").unwrap();
+            write_metadata(&engine, version).unwrap();
+        }
+        // A copied folder still names the folder it came from, so it is not listed.
+        let copy = dir.path().join("copy");
+        std::fs::create_dir(&copy).unwrap();
+        for file in ["pulsar", ".pulsar-install.json"] {
+            std::fs::copy(dir.path().join("0.9.0").join(file), copy.join(file)).unwrap();
+        }
+        let roots = [dir.path().to_path_buf(), dir.path().to_path_buf()];
+        let mut found: Vec<String> = scan_roots(&roots)
+            .into_iter()
+            .map(|v| v.metadata.version)
+            .collect();
+        found.sort();
+        assert_eq!(found, ["0.10.0", "0.9.0"]);
+    }
+
+    #[test]
+    fn the_selected_channels_decide_what_is_listed() {
+        let mut sources = default_channel_sources();
+        sources[0].fetched = vec![release("v0.9.0", 1), release("v1.0.0", 3)];
+        sources[1].fetched = vec![release("nightly-abc", 2)];
+        let tags = |channels: &[ReleaseChannel]| -> Vec<String> {
+            releases_for_channels(&sources, channels)
+                .into_iter()
+                .map(|r| r.tag_name)
+                .collect()
+        };
+        assert_eq!(tags(&[ReleaseChannel::Stable]), ["v1.0.0"]);
+        assert_eq!(tags(&[ReleaseChannel::Alpha]), ["v0.9.0"]);
+        assert_eq!(tags(&[ReleaseChannel::Nightly]), ["nightly-abc"]);
+        assert_eq!(
+            tags(&ReleaseChannel::ALL),
+            ["v1.0.0", "nightly-abc", "v0.9.0"]
+        );
+        assert!(tags(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_project_gets_the_exact_release_or_the_newest_that_is_new_enough() {
+        let mut without_download = release("v0.12.0", 4);
+        without_download.assets.clear();
+        let releases = [
+            without_download,
+            release("v0.11.0", 3),
+            release("nightly-abc", 2),
+            release("v0.9.0", 1),
+        ];
+        let pick = |required| pick_release_tag(&releases, required);
+        assert_eq!(pick("v0.9.0").as_deref(), Some("v0.9.0"));
+        assert_eq!(pick("0.10.0").as_deref(), Some("v0.11.0"));
+        assert_eq!(pick("nightly-abc").as_deref(), Some("nightly-abc"));
+        assert_eq!(pick("nightly-def"), None);
+        assert_eq!(pick("0.13.0"), None);
+    }
+
+    #[test]
+    fn side_by_side_engines_install_into_their_own_folders() {
+        assert_ne!(
+            version_install_path("v0.9.0"),
+            version_install_path("v0.10.0")
+        );
+        assert_ne!(
+            version_install_path("nightly-abc"),
+            version_install_path("nightly-abd")
+        );
+    }
+}
+
+#[cfg(test)]
+mod user_data_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// Answer every request on a local port with `body`.
+    fn serve(body: &'static [u8]) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0u8; 4096]);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(body);
+            }
+        });
+        url
+    }
+
+    /// The files under `dir` that are not the engines', with their contents.
+    fn user_files(dir: &Path) -> Vec<(PathBuf, String)> {
+        let mut files: Vec<_> = [
+            "projects/game/Pulsar.toml",
+            "backups/game.zip",
+            "settings.json",
+        ]
+        .iter()
+        .map(|name| dir.join(name))
+        .map(|path| {
+            let content = std::fs::read_to_string(&path).unwrap();
+            (path, content)
+        })
+        .collect();
+        files.sort();
+        files
+    }
+
+    fn user_data() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("projects/game")).unwrap();
+        std::fs::create_dir(dir.path().join("backups")).unwrap();
+        std::fs::write(dir.path().join("projects/game/Pulsar.toml"), "project").unwrap();
+        std::fs::write(dir.path().join("backups/game.zip"), "backup").unwrap();
+        std::fs::write(dir.path().join("settings.json"), "preferences").unwrap();
+        dir
+    }
+
+    #[test]
+    fn installing_updating_and_removing_engines_leaves_user_data_alone() {
+        let dir = user_data();
+        let before = user_files(dir.path());
+        let url = serve(b"engine");
+        let old = dir.path().join("0.9.0");
+        let new = dir.path().join("0.10.0");
+        // Install, install a newer one beside it, then reinstall the newer one.
+        for (engine, version) in [(&old, "0.9.0"), (&new, "0.10.0"), (&new, "0.10.0")] {
+            download_and_extract_blocking(&format!("{url}/pulsar"), engine, version, |_| {}, None)
+                .unwrap();
+        }
+        assert_eq!(user_files(dir.path()), before);
+
+        let projects = [dir.path().join("projects/game")];
+        remove_version(&old, &projects).unwrap();
+        assert!(!old.exists());
+        assert!(new.exists());
+        assert_eq!(user_files(dir.path()), before);
+    }
+
+    #[test]
+    fn an_engine_holding_a_project_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = dir.path().join("0.9.0");
+        let project = engine.join("MyGame");
+        std::fs::create_dir_all(&project).unwrap();
+        let error = remove_version(&engine, std::slice::from_ref(&project)).unwrap_err();
+        assert!(error.contains("MyGame"), "{error}");
+        assert!(project.exists());
+    }
+}
+
+#[cfg(test)]
+mod offline_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// An address nothing listens on.
+    fn closed_port() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    #[test]
+    fn an_unreachable_server_says_what_to_check() {
+        let error = fetch_releases_from(&closed_port(), "a/b", 1, Duration::ZERO).unwrap_err();
+        assert!(error.contains("Check your internet connection"), "{error}");
+    }
+
+    #[test]
+    fn a_download_without_a_network_fails_with_advice_and_leaves_no_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = dir.path().join("0.9.0");
+        let progress = Arc::new(Mutex::new(DownloadProgress::default()));
+        download_and_extract_with_progress(
+            &format!("{}/pulsar", closed_port()),
+            &engine,
+            "0.9.0",
+            progress.clone(),
+            None,
+        );
+        let progress = progress.lock();
+        assert!(progress.done);
+        let error = progress.error.clone().unwrap();
+        assert!(error.contains("Check your internet connection"), "{error}");
+        assert!(scan_roots(&[dir.path().to_path_buf()]).is_empty());
+    }
+
+    #[test]
+    fn an_error_status_says_what_happened() {
+        use crate::service::download::describe_status;
+        let advice = |code| describe_status(reqwest::StatusCode::from_u16(code).unwrap());
+        assert!(advice(403).contains("limiting requests"));
+        assert!(advice(404).contains("no longer available"));
+        assert!(advice(503).contains("Try again later"));
     }
 }
