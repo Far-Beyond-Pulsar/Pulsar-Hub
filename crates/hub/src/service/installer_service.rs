@@ -1414,14 +1414,10 @@ pub fn compile_engine_src_with_progress(
         p.total = src_crate_count(src).unwrap_or(0);
     }
 
-    let mut cargo = std::process::Command::new("cargo");
-    if builds_incrementally(src, std::env::var_os("CARGO_INCREMENTAL").is_some()) {
-        tracing::info!("The engine was built before: building incrementally");
-        cargo.env("CARGO_INCREMENTAL", "1");
-    }
-    let mut child = match cargo
+    let mut child = match std::process::Command::new("cargo")
         .arg("build")
         .arg("--release")
+        .args(incremental_args(src))
         .args(src_build_args(src))
         .arg("--message-format=json-render-diagnostics")
         .current_dir(src)
@@ -1494,12 +1490,17 @@ fn loads_shared_libraries(src: &Path) -> bool {
         .is_file()
 }
 
-/// Whether to turn on incremental compilation, which release builds leave off:
-/// once the checkout has a built editor, unless the user's own
-/// `CARGO_INCREMENTAL` decides. The first build after the switch compiles the
-/// workspace's crates again, as cargo keeps the two kinds of build apart.
-fn builds_incrementally(src: &Path, set_by_user: bool) -> bool {
-    !set_by_user && src_binary_candidates(src).iter().any(|exe| exe.is_file())
+/// Turns on incremental compilation, which release builds leave off, once the
+/// checkout has a built editor. A `CARGO_INCREMENTAL` or `build.incremental` set
+/// by the user still decides, and unlike that variable this is accepted by
+/// sccache. The first build after the switch compiles the workspace's crates
+/// again, as cargo keeps the two kinds of build apart.
+fn incremental_args(src: &Path) -> &'static [&'static str] {
+    if src_binary_candidates(src).iter().any(|exe| exe.is_file()) {
+        &["--config", "profile.release.incremental=true"]
+    } else {
+        &[]
+    }
 }
 
 /// What to build besides `--release`. The implementation libraries are loaded at run time and
@@ -2092,18 +2093,6 @@ mod install_size_tests {
 mod incremental_build_tests {
     use super::*;
 
-    #[test]
-    fn builds_are_incremental_once_there_is_a_built_engine() {
-        let checkout = tempfile::tempdir().unwrap();
-        assert!(!builds_incrementally(checkout.path(), false));
-        let engine = src_binary_candidates(checkout.path()).remove(0);
-        std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
-        std::fs::write(&engine, "").unwrap();
-        assert!(builds_incrementally(checkout.path(), false));
-        assert!(!builds_incrementally(checkout.path(), true));
-    }
-
-    /// Runs cargo twice: the switch is what cargo itself acts on.
     #[test]
     fn the_second_build_writes_incremental_data() {
         // Set by the environment (as CI does), these decide instead of the Hub.
