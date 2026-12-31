@@ -10,8 +10,8 @@ use ui::{
     v_flex, ActiveTheme as _, Icon, IconName, StyledExt as _,
 };
 
-use crate::core::types::{format_bytes, DownloadItem, DownloadKind, DownloadStatus, SrcBuild};
-use crate::service::installer_service::BuildProgress;
+use crate::core::types::{format_bytes, DownloadItem, DownloadKind, DownloadStatus, ProjectActivity, SrcBuild};
+use crate::service::installer_service::{self, BuildProgress};
 
 /// "Try again" on a source build that failed.
 pub struct RetrySrcBuild {
@@ -143,6 +143,9 @@ impl DownloadManagerView {
     pub fn src_build_summary(&self) -> Option<(String, bool)> {
         if let Some(build) = self.src_builds.iter().find(|b| b.is_running()) {
             let p = build.progress.lock();
+            if p.stopped && build.open.is_empty() {
+                return Some(("Stopping…".to_string(), false));
+            }
             let text = match p.fraction() {
                 Some(fraction) => format!("Building engine {}%", (fraction * 100.0) as u32),
                 None => "Building engine".to_string(),
@@ -150,6 +153,42 @@ impl DownloadManagerView {
             return Some((text, false));
         }
         (!self.src_builds.is_empty()).then(|| ("Engine build failed".to_string(), true))
+    }
+
+    /// How a source build stands for `project`.
+    pub fn activity_of(&self, project: &Path) -> Option<ProjectActivity> {
+        // A build that runs says more than one that failed before it.
+        let (running, failed): (Vec<_>, Vec<_>) =
+            self.src_builds.iter().partition(|b| b.is_running());
+        running
+            .into_iter()
+            .chain(failed)
+            .find_map(|b| b.activity_of(project))
+    }
+
+    /// `project` is opened again: a build that failed for it no longer matters to it.
+    pub fn forget_failure(&mut self, project: &Path) {
+        for build in self.src_builds.iter_mut().filter(|b| !b.is_running()) {
+            build.open.retain(|t| t.as_deref() != Some(project));
+        }
+        self.src_builds
+            .retain(|b| b.is_running() || !b.open.is_empty());
+    }
+
+    /// Do not open `project` after all, and stop a build that was only for it.
+    pub fn stop_opening(&mut self, project: &Path) {
+        let target = Some(project.to_path_buf());
+        for build in self.src_builds.iter_mut().filter(|b| b.is_running()) {
+            build.no_longer_open(&target);
+        }
+    }
+
+    /// Stop the build of `src`, whatever it was to open.
+    fn stop_src_build(&mut self, src: &Path) {
+        for build in self.src_builds.iter_mut().filter(|b| b.src == src) {
+            build.open.clear();
+            installer_service::stop_build(&build.progress);
+        }
     }
 
     /// Whether a build of `src` is running.
@@ -297,10 +336,12 @@ fn render_src_build(
     cx: &mut Context<DownloadManagerView>,
 ) -> impl IntoElement {
     let theme = cx.theme();
-    let (done, total, fraction, current) = {
+    let (done, total, fraction, current, stopped) = {
         let p = build.progress.lock();
-        (p.done, p.total, p.fraction(), p.current.clone())
+        (p.done, p.total, p.fraction(), p.current.clone(), p.stopped)
     };
+    // Opened again while it was stopping, it goes on.
+    let stopping = stopped && build.open.is_empty();
     let count = if total > 0 {
         format!("{} / {} crates", done.min(total), total)
     } else {
@@ -342,7 +383,9 @@ fn render_src_build(
                         } else {
                             theme.danger
                         })
-                        .child(if build.is_running() {
+                        .child(if stopping {
+                            "Stopping…".to_string()
+                        } else if build.is_running() {
                             count
                         } else {
                             "Failed".to_string()
@@ -350,6 +393,7 @@ fn render_src_build(
                 ),
         )
         .map(|this| match build.error.clone() {
+            None if stopping => this,
             None => this
                 .child(
                     div()
@@ -379,6 +423,19 @@ fn render_src_build(
                         .text_color(theme.muted_foreground)
                         .truncate()
                         .child(current),
+                )
+                .child(
+                    h_flex().w_full().justify_end().child(
+                        Button::new(("src-build-stop", ix))
+                            .icon(IconName::Square)
+                            .label("Stop")
+                            .compact()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.stop_src_build(&build.src);
+                                cx.notify();
+                            })),
+                    ),
                 ),
             Some(error) => this
                 .child(
@@ -524,7 +581,8 @@ fn render_download_item(
 
 #[cfg(test)]
 mod tests {
-    use super::{BuildProgress, SrcBuild};
+    // Named imports: `super::*` brings in `gpui::test`, which replaces `#[test]`.
+    use super::{BuildProgress, ProjectActivity, SrcBuild};
     use std::path::PathBuf;
 
     #[test]
@@ -553,6 +611,33 @@ mod tests {
         assert_eq!(
             build.open,
             vec![None, Some("other/Alpha".into()), Some("games/Beta".into())]
+        );
+    }
+
+    #[test]
+    fn a_build_stops_with_the_last_project_it_was_for() {
+        let (a, b) = (PathBuf::from("games/Alpha"), PathBuf::from("games/Beta"));
+        let mut build = SrcBuild::new("engine".into(), vec![Some(a.clone()), Some(b.clone())]);
+        build.progress.lock().current = "Compiling ui".into();
+        let building = Some(ProjectActivity::Building {
+            fraction: None,
+            step: "Compiling ui".into(),
+        });
+        assert_eq!(build.activity_of(&a), building);
+
+        build.no_longer_open(&Some(a.clone()));
+        assert_eq!(build.activity_of(&a), None);
+        assert_eq!(build.activity_of(&b), building);
+        assert!(!build.progress.lock().stopped);
+
+        build.no_longer_open(&Some(b.clone()));
+        assert!(build.progress.lock().stopped);
+
+        build.also_open(Some(b.clone()));
+        build.error = Some("error: no".into());
+        assert_eq!(
+            build.activity_of(&b),
+            Some(ProjectActivity::Failed("error: no".into()))
         );
     }
 

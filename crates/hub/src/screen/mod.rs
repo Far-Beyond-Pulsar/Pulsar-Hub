@@ -986,6 +986,10 @@ impl EntryScreen {
     /// falls back to the newest installed engine, or emits `ProjectSelected`
     /// for the embedder to handle when none is installed.
     pub(crate) fn launch_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.state.ui.launch_errors.remove(&path);
+        self.state
+            .download_manager_view
+            .update(cx, |view, _| view.forget_failure(&path));
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -1016,7 +1020,7 @@ impl EntryScreen {
             }
             Some(req) if self.engine_requirement_satisfied(&req) => {
                 if let Some(dir) = self.installed_engine_dir_satisfying(&req) {
-                    self.launch_project_with_engine(dir, &path);
+                    self.launch_project_with_engine(dir, &path, cx);
                     cx.emit(ProjectSelected { path });
                     return;
                 }
@@ -1031,7 +1035,7 @@ impl EntryScreen {
 
         // No usable engine requirement → open with the newest installed engine if any.
         if let Some(dir) = self.newest_installed_engine_dir() {
-            self.launch_project_with_engine(dir, &path);
+            self.launch_project_with_engine(dir, &path, cx);
         }
         cx.emit(ProjectSelected { path });
     }
@@ -1096,26 +1100,56 @@ impl EntryScreen {
             }
 
             let result = build.await;
+            let open = cx.update(|cx| downloads.read(cx).src_build_targets(&checkout));
+            // Off the UI thread: Windows scans a newly built program before it starts it.
+            let started = match result {
+                Ok(binary) => {
+                    let (src, open) = (checkout.clone(), open.clone());
+                    Ok(cx
+                        .background_executor()
+                        .spawn(async move {
+                            open.into_iter()
+                                .map(|target| {
+                                    let editor = crate::service::installer_service::launch_src_engine(
+                                        &binary,
+                                        &src,
+                                        target.as_deref(),
+                                    );
+                                    (target, editor)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .await)
+                }
+                Err(e) => Err(e),
+            };
             let _ = cx.update(|cx| {
-                entity.update(cx, |_, cx| {
-                    let open = downloads.read(cx).src_build_targets(&checkout);
+                entity.update(cx, |this, cx| {
+                    let listed = downloads.read(cx).src_build_targets(&checkout);
                     // What did not start stays listed, to try again.
                     let mut failed = Vec::new();
                     let mut error = None;
-                    match result {
-                        Ok(binary) => {
-                            for target in open {
-                                match crate::service::installer_service::launch_src_engine(
-                                    &binary,
-                                    &checkout,
-                                    target.as_deref(),
-                                ) {
-                                    Ok(()) => {
-                                        if let Some(path) = target {
-                                            cx.emit(ProjectSelected { path });
-                                        }
+                    // Asked for while the build was stopping or the editors were starting.
+                    let mut late = Vec::new();
+                    match started {
+                        Ok(started) => {
+                            late.extend(listed.iter().filter(|t| !open.contains(t)).cloned());
+                            for (target, editor) in started {
+                                // Stopped while it was starting, or moved: then the late one
+                                // opens it in its new place.
+                                if !listed.contains(&target) {
+                                    if let Ok(mut editor) = editor {
+                                        let _ = editor.kill();
                                     }
-                                    Err(e) => {
+                                    continue;
+                                }
+                                match (editor, target) {
+                                    (Ok(editor), Some(path)) => {
+                                        this.track_editor(path.clone(), editor, cx);
+                                        cx.emit(ProjectSelected { path });
+                                    }
+                                    (Ok(_), None) => {}
+                                    (Err(e), target) => {
                                         error = Some(format!(
                                             "The engine was built but did not start: {e}"
                                         ));
@@ -1124,21 +1158,89 @@ impl EntryScreen {
                                 }
                             }
                         }
+                        Err(_) if progress.lock().stopped => late = listed,
                         Err(e) => {
                             error = Some(e);
-                            failed = open;
+                            failed = listed;
                         }
                     }
                     if let Some(e) = &error {
                         tracing::error!("The src engine did not start: {}", e);
+                        failed.append(&mut late);
                     }
                     downloads.update(cx, |view, cx| {
                         view.finish_src_build(&checkout, failed, error);
                         cx.notify();
                     });
+                    if !late.is_empty() {
+                        this.start_src_build(checkout, late, cx);
+                    }
                     cx.notify();
                 })
             });
+        })
+        .detach();
+    }
+
+    /// What `project` is busy with, for its row.
+    pub(crate) fn project_activity(&self, project: &Path, cx: &App) -> Option<ProjectActivity> {
+        let building = self.state.download_manager_view.read(cx).activity_of(project);
+        building
+            .or_else(|| {
+                let error = self.state.ui.launch_errors.get(project)?;
+                Some(ProjectActivity::Failed(error.clone()))
+            })
+            .or_else(|| {
+                let running = self.state.ui.open_editors.iter().any(|(p, _)| p == project);
+                running.then_some(ProjectActivity::Running)
+            })
+    }
+
+    /// The Play button: opens the project, or stops the build that was going to open it.
+    pub(crate) fn open_or_stop_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if matches!(
+            self.project_activity(&path, cx),
+            Some(ProjectActivity::Building { .. })
+        ) {
+            self.state.download_manager_view.update(cx, |view, cx| {
+                view.stop_opening(&path);
+                cx.notify();
+            });
+            cx.notify();
+        } else {
+            self.launch_project(path, cx);
+        }
+    }
+
+    /// Shows `project` as running until `editor` ends.
+    fn track_editor(
+        &mut self,
+        project: PathBuf,
+        editor: std::process::Child,
+        cx: &mut Context<Self>,
+    ) {
+        let watching = !self.state.ui.open_editors.is_empty();
+        self.state.ui.open_editors.push((project, editor));
+        cx.notify();
+        if watching {
+            return;
+        }
+        cx.spawn(async move |entity, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(1))
+                .await;
+            let more = entity.update(cx, |this, cx| {
+                let editors = &mut this.state.ui.open_editors;
+                let before = editors.len();
+                editors.retain_mut(|(_, editor)| matches!(editor.try_wait(), Ok(None)));
+                if editors.len() != before {
+                    cx.notify();
+                }
+                !this.state.ui.open_editors.is_empty()
+            });
+            if !more.unwrap_or(false) {
+                break;
+            }
         })
         .detach();
     }
@@ -1230,14 +1332,25 @@ impl EntryScreen {
         .detach();
     }
 
-    fn launch_project_with_engine(&self, install_dir: PathBuf, project: &Path) {
+    fn launch_project_with_engine(
+        &mut self,
+        install_dir: PathBuf,
+        project: &Path,
+        cx: &mut Context<Self>,
+    ) {
         // Spawn synchronously: the caller closes the hub window right after
         // (`ProjectSelected`), so a spawned task would be cancelled before
         // the engine process starts.
-        if let Err(e) =
-            crate::service::installer_service::launch_engine_for_project(&install_dir, project)
-        {
-            tracing::error!("Failed to launch engine for project: {}", e);
+        match crate::service::installer_service::launch_engine_for_project(&install_dir, project) {
+            Ok(editor) => self.track_editor(project.to_path_buf(), editor, cx),
+            Err(e) => {
+                tracing::error!("Failed to launch engine for project: {}", e);
+                self.state
+                    .ui
+                    .launch_errors
+                    .insert(project.to_path_buf(), format!("The engine did not start: {e}"));
+                cx.notify();
+            }
         }
     }
 
@@ -1283,6 +1396,15 @@ impl EntryScreen {
                                 this.state.download_manager_view.update(cx, |view, _| {
                                     view.folder_moved(&path, &destination)
                                 });
+                                let ui = &mut this.state.ui;
+                                for (project, _) in &mut ui.open_editors {
+                                    if *project == path {
+                                        project.clone_from(&destination);
+                                    }
+                                }
+                                if let Some(error) = ui.launch_errors.remove(&path) {
+                                    ui.launch_errors.insert(destination.clone(), error);
+                                }
                                 let old_path = path.to_string_lossy().to_string();
                                 if let Some(project) = this
                                     .state
