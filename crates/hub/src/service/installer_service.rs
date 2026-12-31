@@ -1468,18 +1468,15 @@ pub fn launch_engine_for_project(install_dir: &Path, project: &Path) -> Result<(
     launch_engine_inner(install_dir, Some(project))
 }
 
-/// Launch an engine binary (from a local source build) with a project.
-pub fn launch_engine_binary_for_project(
+/// Launch the editor built from the checkout `src`, with `project` if given.
+/// It runs from the checkout's root, where it finds `plugins/` and `assets/`
+/// (Pulsar-Native's `just run-linked`).
+pub fn launch_src_engine(
     binary: &Path,
-    current_dir: &Path,
-    project: &Path,
+    src: &Path,
+    project: Option<&Path>,
 ) -> Result<(), String> {
-    launch_binary(binary, current_dir, Some(project), current_dir)
-}
-
-/// Launch an engine binary (from a local source build) standalone.
-pub fn launch_engine_binary(binary: &Path, current_dir: &Path) -> Result<(), String> {
-    launch_binary(binary, current_dir, None, current_dir)
+    launch_binary(binary, src, project, &src_flags_dir(src))
 }
 
 /// Live progress of a `cargo build` running in the background, surfaced to the
@@ -1518,8 +1515,9 @@ impl Default for BuildProgress {
 /// Number of compiler log lines we retain in [`BuildProgress::logs`].
 const MAX_BUILD_LOGS: usize = 200;
 
-/// Compile the engine from a local source checkout (`cargo build --release`),
-/// streaming progress into `progress`, and return the produced binary path.
+/// Compile the engine from a local source checkout, as Pulsar-Native's
+/// `just build-linked` does but without needing `just`, streaming progress into
+/// `progress`, and return the produced binary path.
 pub fn compile_engine_src_with_progress(
     src: &Path,
     progress: Arc<Mutex<BuildProgress>>,
@@ -1640,7 +1638,7 @@ fn copy_std_library(src: &Path) -> Result<(), String> {
         .map_err(|e| format!("Failed to run rustc: {e}"))?;
     let libdir = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
     let prefix = format!("{}std-", std::env::consts::DLL_PREFIX);
-    let release = src.join("target").join("release");
+    let release = src_release_dir(src);
     let mut copied = false;
     for entry in std::fs::read_dir(&libdir)
         .map_err(|e| format!("Cannot read {}: {e}", libdir.display()))?
@@ -1797,8 +1795,21 @@ fn src_crate_count(src: &Path) -> Option<usize> {
         .and_then(|packages| packages.as_array().map(|arr| arr.len()))
 }
 
+/// Where cargo puts the checkout's release build, honouring `CARGO_TARGET_DIR`.
+fn src_release_dir(src: &Path) -> PathBuf {
+    release_dir_in(src, std::env::var_os("CARGO_TARGET_DIR"))
+}
+
+fn release_dir_in(src: &Path, target_dir: Option<std::ffi::OsString>) -> PathBuf {
+    let target = target_dir
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or_else(|| "target".into());
+    // `join` keeps an absolute target directory as it is.
+    src.join(target).join("release")
+}
+
 fn src_binary_candidates(src: &Path) -> Vec<PathBuf> {
-    let release = src.join("target").join("release");
+    let release = src_release_dir(src);
     let mut names: Vec<&str> = if cfg!(windows) {
         vec!["pulsar_engine.exe", "pulsar.exe"]
     } else if cfg!(target_os = "macos") {
@@ -2111,6 +2122,21 @@ mod src_version_tests {
 #[cfg(test)]
 mod install_layout_tests {
     use super::*;
+
+    #[test]
+    fn the_release_folder_follows_the_cargo_target_dir() {
+        let src = std::env::temp_dir().join("checkout");
+        let elsewhere = std::env::temp_dir().join("elsewhere");
+        assert_eq!(release_dir_in(&src, None), src.join("target/release"));
+        assert_eq!(
+            release_dir_in(&src, Some("out".into())),
+            src.join("out/release")
+        );
+        assert_eq!(
+            release_dir_in(&src, Some(elsewhere.clone().into())),
+            elsewhere.join("release")
+        );
+    }
 
     #[test]
     fn native_arm64_and_x86_64_keep_their_compiled_architecture() {
