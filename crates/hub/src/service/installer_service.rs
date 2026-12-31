@@ -1650,6 +1650,8 @@ pub fn compile_engine_src_with_progress(
     let mut p = progress.lock();
     p.finished = true;
     if p.stopped {
+        // Cargo may have reported the stop as a failure before it ended.
+        p.error = None;
         return Err("The build was stopped".to_string());
     }
     if !status.success() {
