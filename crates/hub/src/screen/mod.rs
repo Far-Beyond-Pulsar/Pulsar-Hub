@@ -2870,6 +2870,8 @@ impl EntryScreen {
     /// Leave the prompt for the Engine Versions screen, where a source build is added.
     pub(crate) fn open_versions_from_prompt(&mut self, cx: &mut Context<Self>) {
         self.state.ui.engine_prompt = None;
+        // An engine's own page would cover the list.
+        self.state.version_detail = None;
         self.state.ui.view = EntryScreenView::Versions;
         self.load_engine_choices(cx);
         cx.notify();

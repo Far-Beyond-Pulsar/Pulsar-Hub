@@ -174,12 +174,15 @@ pub fn is_src_version(version: &str) -> bool {
     )
 }
 
-/// A version as shown to the user: `v0.3.0`, or `src` for the source build.
+/// A version as shown to the user: `v0.3.0`, a nightly's tag, or `src` for the
+/// source build. Installs record the release's tag, which has its own `v`.
 pub fn version_label(version: &str) -> String {
     if is_src_version(version) {
         "src".to_string()
-    } else {
+    } else if version.starts_with(|c: char| c.is_ascii_digit()) {
         format!("v{version}")
+    } else {
+        version.to_string()
     }
 }
 
@@ -1982,6 +1985,8 @@ mod src_version_tests {
         assert!(!is_src_version("0.3.0"));
         assert_eq!(version_label("src"), "src");
         assert_eq!(version_label("0.3.0"), "v0.3.0");
+        assert_eq!(version_label("v0.3.0"), "v0.3.0");
+        assert_eq!(version_label("nightly-2026-12-30"), "nightly-2026-12-30");
     }
 }
 
