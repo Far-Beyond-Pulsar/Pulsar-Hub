@@ -1414,7 +1414,12 @@ pub fn compile_engine_src_with_progress(
         p.total = src_crate_count(src).unwrap_or(0);
     }
 
-    let mut child = match std::process::Command::new("cargo")
+    let mut cargo = std::process::Command::new("cargo");
+    if builds_incrementally(src, std::env::var_os("CARGO_INCREMENTAL").is_some()) {
+        tracing::info!("The engine was built before: building incrementally");
+        cargo.env("CARGO_INCREMENTAL", "1");
+    }
+    let mut child = match cargo
         .arg("build")
         .arg("--release")
         .args(src_build_args(src))
@@ -1487,6 +1492,14 @@ pub fn compile_engine_src_with_progress(
 fn loads_shared_libraries(src: &Path) -> bool {
     src.join("crates/external/pulsar-profiling/crates/profiling_impl/Cargo.toml")
         .is_file()
+}
+
+/// Whether to turn on incremental compilation, which release builds leave off:
+/// once the checkout has a built editor, unless the user's own
+/// `CARGO_INCREMENTAL` decides. The first build after the switch compiles the
+/// workspace's crates again, as cargo keeps the two kinds of build apart.
+fn builds_incrementally(src: &Path, set_by_user: bool) -> bool {
+    !set_by_user && src_binary_candidates(src).iter().any(|exe| exe.is_file())
 }
 
 /// What to build besides `--release`. The implementation libraries are loaded at run time and
@@ -2072,5 +2085,50 @@ mod install_size_tests {
         assert_eq!(measure_install_size(dir.path(), &cancel), Some(7));
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(measure_install_size(dir.path(), &cancel), None);
+    }
+}
+
+#[cfg(test)]
+mod incremental_build_tests {
+    use super::*;
+
+    #[test]
+    fn builds_are_incremental_once_there_is_a_built_engine() {
+        let checkout = tempfile::tempdir().unwrap();
+        assert!(!builds_incrementally(checkout.path(), false));
+        let engine = src_binary_candidates(checkout.path()).remove(0);
+        std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
+        std::fs::write(&engine, "").unwrap();
+        assert!(builds_incrementally(checkout.path(), false));
+        assert!(!builds_incrementally(checkout.path(), true));
+    }
+
+    /// Runs cargo twice: the switch is what cargo itself acts on.
+    #[test]
+    fn the_second_build_writes_incremental_data() {
+        // Set by the environment (as CI does), these decide instead of the Hub.
+        if ["CARGO_INCREMENTAL", "CARGO_TARGET_DIR"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some())
+        {
+            return;
+        }
+        let checkout = tempfile::tempdir().unwrap();
+        std::fs::create_dir(checkout.path().join("src")).unwrap();
+        std::fs::write(
+            checkout.path().join("Cargo.toml"),
+            "[package]\nname = \"pulsar_engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::write(checkout.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        let has_data = || {
+            std::fs::read_dir(checkout.path().join("target/release/incremental"))
+                .is_ok_and(|mut entries| entries.next().is_some())
+        };
+        let build = || compile_engine_src_with_progress(checkout.path(), Default::default());
+        build().unwrap();
+        assert!(!has_data());
+        build().unwrap();
+        assert!(has_data());
     }
 }
