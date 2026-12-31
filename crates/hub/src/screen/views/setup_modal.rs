@@ -40,7 +40,10 @@ pub fn render_setup_modal(
         SetupPage::Plugins => (
             2,
             match &newest {
-                Some(version) => format!("Add plugins to v{}", version.metadata.version),
+                Some(version) => format!(
+                    "Add plugins to {}",
+                    crate::service::installer_service::version_label(&version.metadata.version)
+                ),
                 None => "Add plugins".to_string(),
             },
             "Plugins belong to this engine version. They are optional and can be added or \
