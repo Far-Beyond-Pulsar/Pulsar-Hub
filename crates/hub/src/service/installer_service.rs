@@ -235,6 +235,22 @@ pub fn any_installed_satisfies(installed: &[InstalledVersion], required: &str) -
         .any(|v| installed_satisfies(&v.metadata.version, required))
 }
 
+/// The installed engine to open a project that asks for `required` in: exactly
+/// that version when it is installed, else the newest that satisfies it.
+pub fn installed_for<'a>(
+    installed: &'a [InstalledVersion],
+    required: &str,
+) -> Option<&'a InstalledVersion> {
+    let bare = |version: &str| version.trim().trim_start_matches(['v', 'V']).to_string();
+    installed
+        .iter()
+        .find(|v| {
+            bare(&v.metadata.version) == bare(required)
+                && installed_satisfies(&v.metadata.version, required)
+        })
+        .or_else(|| newest_satisfying(installed, required))
+}
+
 /// The newest installed engine that satisfies `required`, when several are installed side by side.
 pub fn newest_satisfying<'a>(
     installed: &'a [InstalledVersion],
@@ -2070,6 +2086,25 @@ mod src_version_tests {
         assert_eq!(version_label("0.3.0"), "v0.3.0");
         assert_eq!(version_label("v0.3.0"), "v0.3.0");
         assert_eq!(version_label("nightly-2026-12-30"), "nightly-2026-12-30");
+    }
+
+    #[test]
+    fn a_project_opens_in_the_version_it_names_if_installed() {
+        let installed = ["v0.3.0", "v0.2.0", "v0.4.0"].map(|version| InstalledVersion {
+            metadata: PulsarInstallMetadata {
+                version: version.to_string(),
+                install_date: String::new(),
+                install_path: PathBuf::from(version),
+            },
+            disk_size_bytes: None,
+            update_available: false,
+        });
+        let opened = |required| {
+            installed_for(&installed, required).map(|v| v.metadata.version.as_str())
+        };
+        assert_eq!(opened("0.2.0"), Some("v0.2.0"));
+        assert_eq!(opened("0.2.5"), Some("v0.4.0"));
+        assert_eq!(opened("0.5.0"), None);
     }
 }
 

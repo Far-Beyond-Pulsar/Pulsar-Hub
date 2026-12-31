@@ -1213,13 +1213,11 @@ impl EntryScreen {
         }
     }
 
-    /// The newest installed engine dir that satisfies `required`.
+    /// The dir of the installed engine a project asking for `required` opens in.
     fn installed_engine_dir_satisfying(&self, required: &str) -> Option<PathBuf> {
-        crate::service::installer_service::newest_satisfying(
-            &self.state.versions.installed,
-            required,
-        )
-        .map(|v| v.metadata.install_path.clone())
+        use crate::service::installer_service as svc;
+        svc::installed_for(&self.state.versions.installed, required)
+            .map(|v| v.metadata.install_path.clone())
     }
 
     /// The newest installed engine dir, if any.
@@ -2806,6 +2804,29 @@ impl EntryScreen {
         required: String,
         cx: &mut Context<Self>,
     ) {
+        self.open_engine_prompt(project_path, required, false, cx);
+    }
+
+    /// Let the user move a project to any other engine version.
+    pub(crate) fn request_engine_switch(
+        &mut self,
+        project_path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let required = self
+            .required_engine_for_project(&project_path)
+            .unwrap_or_default();
+        self.open_engine_prompt(project_path, required, true, cx);
+        self.load_engine_choices(cx);
+    }
+
+    fn open_engine_prompt(
+        &mut self,
+        project_path: std::path::PathBuf,
+        required: String,
+        switching: bool,
+        cx: &mut Context<Self>,
+    ) {
         let project_name = project_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -2814,7 +2835,8 @@ impl EntryScreen {
             project_name,
             project_path: project_path.to_string_lossy().to_string(),
             required,
-            choosing: false,
+            switching,
+            choosing: switching,
             switch_to: None,
             error: None,
         });
@@ -2864,7 +2886,7 @@ impl EntryScreen {
         cx: &mut Context<Self>,
     ) {
         if let Some(prompt) = self.state.ui.engine_prompt.as_mut() {
-            prompt.choosing = false;
+            prompt.choosing = prompt.switching;
             prompt.switch_to = choice;
             cx.notify();
         }
@@ -3003,6 +3025,10 @@ impl EntryScreen {
         let dl_id = format!("engine-{}", tag);
 
         let dm_view = self.state.download_manager_view.clone();
+        // A second download would write to the same files.
+        if dm_view.read(cx).is_downloading(&dl_id) {
+            return;
+        }
         dm_view.update(cx, |view, cx| {
             view.add_item(crate::core::types::DownloadItem {
                 id: dl_id.clone(),

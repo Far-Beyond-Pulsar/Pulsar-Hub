@@ -29,6 +29,13 @@ impl DownloadManagerView {
             .count()
     }
 
+    /// Whether the download `id` is still running.
+    pub fn is_downloading(&self, id: &str) -> bool {
+        self.items
+            .iter()
+            .any(|i| i.id == id && matches!(i.status, DownloadStatus::Downloading { .. }))
+    }
+
     pub fn add_item(&mut self, item: DownloadItem) {
         self.items.insert(0, item);
     }

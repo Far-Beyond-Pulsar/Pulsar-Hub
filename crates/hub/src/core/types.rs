@@ -20,7 +20,10 @@ pub struct ReleaseNotesModal {
 pub struct EnginePrompt {
     pub project_name: String,
     pub project_path: String,
+    /// The version the project asks for; empty when it names none.
     pub required: String,
+    /// Opened to pick another version, not because an engine is missing.
+    pub switching: bool,
     /// Whether the list of other engine versions is open.
     pub choosing: bool,
     /// The version picked from that list, awaiting the final warning.

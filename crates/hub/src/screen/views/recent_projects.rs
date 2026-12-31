@@ -281,11 +281,13 @@ fn render_continue_card(
     project: &RecentProject,
     cx: &mut Context<EntryScreen>,
 ) -> impl IntoElement {
+    let menu = project_menu(cx.entity().downgrade(), project.path.clone());
     let theme = cx.theme();
     let path_open = project.path.clone();
     let path_git = project.path.clone();
 
     h_flex()
+        .id("continue-card")
         .w_full()
         .mb_5()
         .p_4()
@@ -342,6 +344,7 @@ fn render_continue_card(
                     this.launch_project(PathBuf::from(&path_open), cx);
                 })),
         )
+        .context_menu(menu)
 }
 
 /// The right-click menu shared by project rows and cards.
@@ -365,6 +368,16 @@ fn project_menu(
                 this.open_project_settings(PathBuf::from(&p), cx)
             });
         });
+        let (w, p) = (weak.clone(), m_path.clone());
+        menu = menu.menu_handler_with_icon(
+            "Switch Engine Version…",
+            IconName::Refresh,
+            move |_, cx| {
+                let _ = w.update(cx, |this, cx| {
+                    this.request_engine_switch(PathBuf::from(&p), cx)
+                });
+            },
+        );
         menu = menu.separator();
         let (w, p) = (weak.clone(), m_path.clone());
         menu = menu.menu_handler_with_icon("Move…", IconName::Folder, move |_, cx| {
