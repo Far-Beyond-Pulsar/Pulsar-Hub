@@ -32,8 +32,8 @@ pub struct UiState {
     pub pending_cloud_delete: Option<crate::core::types::PendingCloudDelete>,
     pub pending_engine_install: Option<String>,
     pub release_notes_modal: Option<crate::core::types::ReleaseNotesModal>,
-    /// The editors the Hub started and that still run, by project.
-    pub open_editors: HashMap<PathBuf, std::process::Child>,
+    /// The editors the Hub started and that still run, with their projects.
+    pub open_editors: Vec<(PathBuf, std::process::Child)>,
     /// Why a project's installed engine did not start, until it is opened again.
     pub launch_errors: HashMap<PathBuf, String>,
     pub show_cloud_intro_modal: bool,
@@ -76,7 +76,7 @@ impl UiState {
             pending_cloud_delete: None,
             pending_engine_install: None,
             release_notes_modal: None,
-            open_editors: HashMap::new(),
+            open_editors: Vec::new(),
             launch_errors: HashMap::new(),
             show_cloud_intro_modal: false,
             cloud_intro_page: 0,

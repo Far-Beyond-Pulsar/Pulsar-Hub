@@ -987,6 +987,9 @@ impl EntryScreen {
     /// for the embedder to handle when none is installed.
     pub(crate) fn launch_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.state.ui.launch_errors.remove(&path);
+        self.state
+            .download_manager_view
+            .update(cx, |view, _| view.forget_failure(&path));
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -1132,8 +1135,16 @@ impl EntryScreen {
                     let mut late = Vec::new();
                     match started {
                         Ok(started) => {
-                            late.extend(listed.into_iter().filter(|t| !open.contains(t)));
+                            late.extend(listed.iter().filter(|t| !open.contains(t)).cloned());
                             for (target, editor) in started {
+                                // Stopped while it was starting, or moved: then the late one
+                                // opens it in its new place.
+                                if !listed.contains(&target) {
+                                    if let Ok(mut editor) = editor {
+                                        let _ = editor.kill();
+                                    }
+                                    continue;
+                                }
                                 match (editor, target) {
                                     (Ok(editor), Some(path)) => {
                                         this.track_editor(path.clone(), editor, cx);
@@ -1182,7 +1193,7 @@ impl EntryScreen {
                 Some(ProjectActivity::Failed(error.clone()))
             })
             .or_else(|| {
-                let running = self.state.ui.open_editors.contains_key(project);
+                let running = self.state.ui.open_editors.iter().any(|(p, _)| p == project);
                 running.then_some(ProjectActivity::Running)
             })
     }
@@ -1211,7 +1222,7 @@ impl EntryScreen {
         cx: &mut Context<Self>,
     ) {
         let watching = !self.state.ui.open_editors.is_empty();
-        self.state.ui.open_editors.insert(project, editor);
+        self.state.ui.open_editors.push((project, editor));
         cx.notify();
         if watching {
             return;
@@ -1223,7 +1234,7 @@ impl EntryScreen {
             let more = entity.update(cx, |this, cx| {
                 let editors = &mut this.state.ui.open_editors;
                 let before = editors.len();
-                editors.retain(|_, editor| matches!(editor.try_wait(), Ok(None)));
+                editors.retain_mut(|(_, editor)| matches!(editor.try_wait(), Ok(None)));
                 if editors.len() != before {
                     cx.notify();
                 }
@@ -1395,6 +1406,15 @@ impl EntryScreen {
                                 this.state.download_manager_view.update(cx, |view, _| {
                                     view.folder_moved(&path, &destination)
                                 });
+                                let ui = &mut this.state.ui;
+                                for (project, _) in &mut ui.open_editors {
+                                    if *project == path {
+                                        project.clone_from(&destination);
+                                    }
+                                }
+                                if let Some(error) = ui.launch_errors.remove(&path) {
+                                    ui.launch_errors.insert(destination.clone(), error);
+                                }
                                 let old_path = path.to_string_lossy().to_string();
                                 if let Some(project) = this
                                     .state

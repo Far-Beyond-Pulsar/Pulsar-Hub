@@ -150,7 +150,22 @@ impl DownloadManagerView {
 
     /// How a source build stands for `project`.
     pub fn activity_of(&self, project: &Path) -> Option<ProjectActivity> {
-        self.src_builds.iter().find_map(|b| b.activity_of(project))
+        // A build that runs says more than one that failed before it.
+        let (running, failed): (Vec<_>, Vec<_>) =
+            self.src_builds.iter().partition(|b| b.is_running());
+        running
+            .into_iter()
+            .chain(failed)
+            .find_map(|b| b.activity_of(project))
+    }
+
+    /// `project` is opened again: a build that failed for it no longer matters to it.
+    pub fn forget_failure(&mut self, project: &Path) {
+        for build in self.src_builds.iter_mut().filter(|b| !b.is_running()) {
+            build.open.retain(|t| t.as_deref() != Some(project));
+        }
+        self.src_builds
+            .retain(|b| b.is_running() || !b.open.is_empty());
     }
 
     /// Do not open `project` after all, and stop a build that was only for it.
@@ -559,6 +574,7 @@ fn render_download_item(
 
 #[cfg(test)]
 mod tests {
+    // Named imports: `super::*` brings in `gpui::test`, which replaces `#[test]`.
     use super::{BuildProgress, ProjectActivity, SrcBuild};
     use std::path::PathBuf;
 

@@ -1574,8 +1574,10 @@ pub fn stop_build(progress: &Mutex<BuildProgress>) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
-    if let Err(e) = killed {
-        tracing::error!("Could not stop the build: {e}");
+    match killed {
+        // Waited for, as Unix keeps an ended process until then.
+        Ok(mut kill) => drop(std::thread::spawn(move || kill.wait())),
+        Err(e) => tracing::error!("Could not stop the build: {e}"),
     }
 }
 
