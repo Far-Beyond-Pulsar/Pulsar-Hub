@@ -10,6 +10,8 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
+use super::installer_service::SRC_BINARY_NAMES;
+
 const FILE_NAME: &str = ".pulsar-hub-build.json";
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -70,12 +72,13 @@ impl SrcStamp {
                 .is_ok_and(|changed| changed < self.started)
         };
         let mut folders = HashSet::new();
+        // The list of the editor itself has to be there; not every library has one.
         let mut listed = false;
         for name in self.outputs.keys() {
             let Ok(text) = std::fs::read_to_string(release.join(name).with_extension("d")) else {
                 continue;
             };
-            listed = true;
+            listed |= SRC_BINARY_NAMES.contains(&name.as_str());
             for (target, sources) in text.lines().filter_map(|line| line.split_once(": ")) {
                 // What builds generate is not a source. Taken from cargo's own spelling of the path.
                 let target = dependencies(target).pop()?;
@@ -108,12 +111,20 @@ impl SrcStamp {
             "Cargo.toml",
             "rust-toolchain",
             "rust-toolchain.toml",
-            ".cargo/config",
-            ".cargo/config.toml",
         ]
         .map(|name| src.join(name));
+        // Cargo joins the settings of every folder above with the user's own.
+        let user = std::env::var_os("CARGO_HOME")
+            .map(PathBuf::from)
+            .or_else(|| Some(directories::BaseDirs::new()?.home_dir().join(".cargo")));
+        let configs = src
+            .ancestors()
+            .map(|folder| folder.join(".cargo"))
+            .chain(user)
+            .flat_map(|folder| [folder.join("config"), folder.join("config.toml")]);
         let same = manifests
             .chain(settings)
+            .chain(configs)
             .all(|file| !file.exists() || older(&file));
         listed.then_some(same)
     }
@@ -131,7 +142,7 @@ fn outputs(release: &Path) -> std::io::Result<BTreeMap<String, (u64, SystemTime)
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let wanted = name.ends_with(std::env::consts::DLL_SUFFIX)
-            || super::installer_service::SRC_BINARY_NAMES.contains(&name.as_str());
+            || SRC_BINARY_NAMES.contains(&name.as_str());
         if wanted {
             let metadata = entry.metadata()?;
             found.insert(name, (metadata.len(), metadata.modified()?));
@@ -177,7 +188,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("my engine");
         let release = src.join("target/release");
-        let binary = super::super::installer_service::SRC_BINARY_NAMES[0];
+        let binary = SRC_BINARY_NAMES[0];
         let exe = release.join(binary);
         let library = release.join(format!("impl{}", std::env::consts::DLL_SUFFIX));
         let main = src.join("editor/src/main.rs");
@@ -231,7 +242,18 @@ mod tests {
             touch(file, before);
             assert!(current());
         }
+        let config = src.join(".cargo/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "").unwrap();
+        touch(&config, later);
+        assert!(!current());
+        std::fs::remove_file(&config).unwrap();
+        assert!(current());
         std::fs::remove_file(&main).unwrap();
+        assert!(!current());
+        std::fs::write(&main, "x").unwrap();
+        assert!(current());
+        std::fs::remove_file(exe.with_extension("d")).unwrap();
         assert!(!current());
     }
 }
