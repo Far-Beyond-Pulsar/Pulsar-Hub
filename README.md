@@ -6,14 +6,14 @@ A modern, cross-platform hub — in the spirit of Unity Hub or the Unreal Projec
 
 ## WIP, Contribs welcome as platform support for the engine improves
 
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/14231233-16c8-4bf3-8586-afabb0592eee" />
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/85458d9a-0465-48ee-8604-87785e1a3f3d" />
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/8bc63625-0f97-4e74-8cd4-306aba1878e9" />
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/f3cd8a4d-d01a-4297-a147-d1597e1e9fa0" />
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/ed6e8a1e-d825-4481-bbee-1661fdb31ea5" />
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/d76d207f-c936-4dda-9985-d49f0f9ffdcb" />
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/c5f779e3-4d80-45f1-ae22-10941f32f62a" />
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/1644acca-cb28-4157-bf3f-80d8d4085646" />
+<img width="1300" height="800" alt="Home: news, the project to continue and the project list" src="assets/images/screenshots/home.png" />
+<img width="1300" height="800" alt="Templates gallery" src="assets/images/screenshots/templates.png" />
+<img width="1300" height="800" alt="Engine Versions: installed engines and the releases available to install" src="assets/images/screenshots/versions.png" />
+<img width="1300" height="800" alt="Release notes opened under a release" src="assets/images/screenshots/release-notes.png" />
+<img width="1300" height="800" alt="Cloud Projects" src="assets/images/screenshots/cloud-projects.png" />
+<img width="1300" height="800" alt="Storage: disk use of each project" src="assets/images/screenshots/storage.png" />
+<img width="1300" height="800" alt="Friends" src="assets/images/screenshots/friends.png" />
+<img width="1300" height="800" alt="First-run setup: installing an engine" src="assets/images/screenshots/setup.png" />
 
 ---
 
