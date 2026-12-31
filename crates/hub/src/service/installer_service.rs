@@ -1646,6 +1646,7 @@ fn stream_cargo_text(
     use std::io::{BufRead, BufReader};
     let mut reader = BufReader::new(reader);
     let mut line = String::new();
+    let mut after_first_error = false;
     loop {
         line.clear();
         match reader.read_line(&mut line) {
@@ -1656,6 +1657,16 @@ fn stream_cargo_text(
                     continue;
                 }
                 let mut p = progress.lock();
+                let is_first_error = p.first_error.is_none() && trimmed.starts_with("error");
+                if is_first_error {
+                    p.first_error = Some(trimmed.clone());
+                } else if let Some(error) = p.first_error.as_mut() {
+                    // The line after an error says where it is.
+                    if after_first_error && trimmed.starts_with("-->") {
+                        error.push_str(&format!("\n{trimmed}"));
+                    }
+                }
+                after_first_error = is_first_error;
                 if p.current.is_empty() || !p.current.starts_with("Compiling") {
                     p.current = trimmed.clone();
                 }
@@ -1671,14 +1682,6 @@ fn push_log(progress: &Arc<Mutex<BuildProgress>>, line: String) {
 }
 
 fn push_log_locked(p: &mut BuildProgress, line: String) {
-    match &mut p.first_error {
-        None if line.starts_with("error") => p.first_error = Some(line.clone()),
-        // The line after an error says where it is.
-        Some(error) if line.starts_with("-->") && p.logs.last() == Some(&*error) => {
-            error.push_str(&format!("\n{line}"));
-        }
-        _ => {}
-    }
     p.logs.push(line);
     if p.logs.len() > MAX_BUILD_LOGS {
         let excess = p.logs.len() - MAX_BUILD_LOGS;
@@ -2013,20 +2016,19 @@ mod install_layout_tests {
 
     #[test]
     fn a_failed_build_reports_its_first_error() {
-        let mut progress = BuildProgress::default();
-        assert_eq!(build_failure_message(&progress), "cargo build failed");
-        push_log_locked(&mut progress, "Compiled serde".into());
-        assert_eq!(build_failure_message(&progress), "Compiled serde");
-        push_log_locked(&mut progress, "error[E0308]: mismatched types".into());
-        push_log_locked(&mut progress, "--> src/lib.rs:1:1".into());
+        let progress = Arc::new(Mutex::new(BuildProgress::default()));
+        assert_eq!(build_failure_message(&progress.lock()), "cargo build failed");
+        push_log(&progress, "Compiled serde".into());
+        assert_eq!(build_failure_message(&progress.lock()), "Compiled serde");
         // More than the log keeps.
-        for _ in 0..MAX_BUILD_LOGS {
-            push_log_locked(&mut progress, "warning: unused variable".into());
-            push_log_locked(&mut progress, "--> src/lib.rs:2:2".into());
-        }
-        push_log_locked(&mut progress, "error: could not compile `engine`".into());
+        let warnings = "warning: unused variable\n --> src/lib.rs:2:2\n".repeat(MAX_BUILD_LOGS);
+        let output = format!(
+            "error[E0308]: mismatched types\n --> src/lib.rs:1:1\n{warnings}\
+             error: could not compile `engine`\n"
+        );
+        stream_cargo_text(std::io::Cursor::new(output), &progress);
         assert_eq!(
-            build_failure_message(&progress),
+            build_failure_message(&progress.lock()),
             "error[E0308]: mismatched types\n--> src/lib.rs:1:1"
         );
     }
