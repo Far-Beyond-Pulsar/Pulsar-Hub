@@ -28,7 +28,7 @@ The Pulsar editor no longer embeds a project browser or launcher. **The engine b
 ## What the Hub does
 
 ### Projects
-- **Recent Projects** grid with thumbnails, live search/filter, and right-click actions.
+- **Recent Projects** grid with thumbnails, live search/filter, and right-click actions, including **Switch Engine Version** (installed engines, your source build, or a release to download).
 - **New Project** wizard that scaffolds the directory layout, writes `Pulsar.toml`, and `git init`s the repo.
 - **Templates** gallery — clone a starter project straight from GitHub.
 - **Clone from Git** — clone any repository and register it as a project, with an upstream-remote prompt for forks.
