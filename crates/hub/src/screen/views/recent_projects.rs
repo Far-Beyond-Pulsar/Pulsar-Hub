@@ -9,6 +9,7 @@ use ui::{Sizable as _,
 use crate::core::state::ProjectFilter;
 use crate::core::types::{EntryScreenView, GitFetchStatus};
 use crate::screen::EntryScreen;
+use crate::service::installer_service::is_src_version;
 use crate::service::project_service::RecentProject;
 use crate::util::formatters::format_timestamp;
 use crate::util::path_helpers::normalize_project_path;
@@ -493,6 +494,7 @@ fn render_project_row(
                 ),
         )
         // Engine: the version the project asks for, or a prompt to install it.
+        // A source build is not installed but added on the versions screen.
         .child(
             h_flex()
                 .flex_shrink_0()
@@ -500,6 +502,18 @@ fn render_project_row(
                 .gap_2()
                 .items_center()
                 .map(|this| match (missing_engine, required) {
+                    (Some(missing), _) if is_src_version(&missing) => this
+                        .child(
+                            Icon::new(IconName::WarningTriangle)
+                                .size(px(14.))
+                                .text_color(theme.warning),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.warning)
+                                .child("Source build not set up"),
+                        ),
                     (Some(missing), _) => {
                         let p = path.clone();
                         let label = format!("Install {}", missing);
@@ -751,6 +765,7 @@ fn render_project_card(
                 .when_some(missing_engine, |this, required| {
                     let p = path.clone();
                     let req = required.clone();
+                    let is_src = is_src_version(&required);
                     this.child(
                         h_flex()
                             .w_full()
@@ -770,10 +785,18 @@ fn render_project_card(
                                     .text_xs()
                                     .text_color(theme.warning)
                                     .flex_1()
-                                    .child(format!("Engine {} needed", required)),
+                                    .child(if is_src {
+                                        "Add a source build in Engine Versions".to_string()
+                                    } else {
+                                        format!("Engine {} needed", required)
+                                    }),
                             )
-                            .child(
-                                Button::new(SharedString::from(format!("install-engine-{}", p)))
+                            .when(!is_src, |this| {
+                                this.child(
+                                    Button::new(SharedString::from(format!(
+                                        "install-engine-{}",
+                                        p
+                                    )))
                                     .label("Install")
                                     .compact()
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -783,7 +806,8 @@ fn render_project_card(
                                             cx,
                                         );
                                     })),
-                            ),
+                                )
+                            }),
                     )
                 })
                 .child(

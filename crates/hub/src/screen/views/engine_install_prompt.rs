@@ -9,6 +9,7 @@ use crate::component::render_modal;
 use crate::core::types::EnginePrompt;
 use crate::screen::EntryScreen;
 use crate::service::engine_switch::{self, EngineChoice};
+use crate::service::installer_service::is_src_version;
 
 pub fn render_engine_install_prompt(
     screen: &mut EntryScreen,
@@ -60,20 +61,35 @@ fn render_required(
         .on_click(cx.listener(|this, _, _, cx| this.toggle_engine_choices(cx)));
     let list = choices.map(|choices| render_choices(choices, fetching, cx));
     let theme = cx.theme();
+    let name = &prompt.project_name;
+    let needs_src = is_src_version(&prompt.required);
+    let (title, message, hint) = if needs_src {
+        (
+            warning_title("Source Build Required", theme.warning).into_any_element(),
+            format!("“{name}” uses a source build of the engine, and none is set up."),
+            "Add your Pulsar-Native checkout with “Add src” in Engine Versions.",
+        )
+    } else {
+        (
+            warning_title("Engine Required", theme.warning).into_any_element(),
+            format!(
+                "“{name}” requires engine “{}”, which isn’t installed.",
+                prompt.required
+            ),
+            "Would you like to install it automatically?",
+        )
+    };
 
     render_modal(
-        warning_title("Engine Required", theme.warning),
+        title,
         v_flex()
             .gap_4()
-            .child(div().text_sm().text_color(theme.foreground).child(format!(
-                "“{}” requires engine “{}”, which isn’t installed.",
-                prompt.project_name, prompt.required
-            )))
+            .child(div().text_sm().text_color(theme.foreground).child(message))
             .child(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Would you like to install it automatically?"),
+                    .child(hint),
             )
             .children(list)
             .children(prompt.error.clone().map(|error| {
@@ -97,15 +113,28 @@ fn render_required(
                                         this.close_engine_prompt(cx);
                                     })),
                             )
-                            .child(
-                                Button::new("engine-prompt-install")
-                                    .label("Install")
-                                    .primary()
-                                    .compact()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.install_engine_from_prompt(cx);
-                                    })),
-                            ),
+                            .when(needs_src, |this| {
+                                this.child(
+                                    Button::new("engine-prompt-versions")
+                                        .label("Open Engine Versions")
+                                        .primary()
+                                        .compact()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_versions_from_prompt(cx);
+                                        })),
+                                )
+                            })
+                            .when(!needs_src, |this| {
+                                this.child(
+                                    Button::new("engine-prompt-install")
+                                        .label("Install")
+                                        .primary()
+                                        .compact()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.install_engine_from_prompt(cx);
+                                        })),
+                                )
+                            }),
                     ),
             ),
         Some(std::rc::Rc::new(|this, _, cx| {

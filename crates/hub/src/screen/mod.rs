@@ -1002,10 +1002,8 @@ impl EntryScreen {
                 if let Some(src) = self.state.src_engine_path.clone() {
                     self.launch_src_project(src, &path, cx);
                 } else {
-                    tracing::warn!(
-                        "Project '{}' targets the 'src' engine but no source checkout is configured",
-                        path.display()
-                    );
+                    // Explains that a source build has to be added first.
+                    self.request_engine_install(path, req, cx);
                 }
                 return;
             }
@@ -2845,6 +2843,21 @@ impl EntryScreen {
         cx.notify();
     }
 
+    /// Leave the prompt for the Engine Versions screen, where a source build is added.
+    pub(crate) fn open_versions_from_prompt(&mut self, cx: &mut Context<Self>) {
+        self.state.ui.engine_prompt = None;
+        self.state.ui.view = EntryScreenView::Versions;
+        self.load_engine_choices(cx);
+        cx.notify();
+    }
+
+    /// Fetch the releases on offer unless they are here or on their way.
+    fn load_engine_choices(&mut self, cx: &mut Context<Self>) {
+        if self.state.versions.available_releases.is_empty() && !self.state.versions.fetching {
+            self.refresh_versions(cx);
+        }
+    }
+
     /// Open or close the prompt's list of other engine versions.
     pub(crate) fn toggle_engine_choices(&mut self, cx: &mut Context<Self>) {
         let Some(prompt) = self.state.ui.engine_prompt.as_mut() else {
@@ -2852,11 +2865,8 @@ impl EntryScreen {
         };
         prompt.choosing = !prompt.choosing;
         prompt.error = None;
-        if prompt.choosing
-            && self.state.versions.available_releases.is_empty()
-            && !self.state.versions.fetching
-        {
-            self.refresh_versions(cx);
+        if prompt.choosing {
+            self.load_engine_choices(cx);
         }
         cx.notify();
     }

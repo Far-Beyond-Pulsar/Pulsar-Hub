@@ -165,6 +165,24 @@ pub fn required_min_version(required: &str) -> Option<(u64, u64, u64)> {
     parse_version(t)
 }
 
+/// Whether `version` names the local source build. The versions screen used to
+/// show it as `vsrc`, so projects pinned by hand may say that.
+pub fn is_src_version(version: &str) -> bool {
+    matches!(
+        version.trim().to_ascii_lowercase().as_str(),
+        "src" | "vsrc"
+    )
+}
+
+/// A version as shown to the user: `v0.3.0`, or `src` for the source build.
+pub fn version_label(version: &str) -> String {
+    if is_src_version(version) {
+        "src".to_string()
+    } else {
+        format!("v{version}")
+    }
+}
+
 /// Whether `installed_version` satisfies a project's `required` engine version.
 ///
 /// Exact `nightly-…` tags must match exactly; everything else is treated as a
@@ -1951,6 +1969,20 @@ pub fn measure_install_size(path: &Path, cancel: &AtomicBool) -> Option<u64> {
 
 fn canonical_or_same(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(test)]
+mod src_version_tests {
+    use super::*;
+
+    #[test]
+    fn both_spellings_name_the_source_build() {
+        assert!(is_src_version("src"));
+        assert!(is_src_version(" vSRC "));
+        assert!(!is_src_version("0.3.0"));
+        assert_eq!(version_label("src"), "src");
+        assert_eq!(version_label("0.3.0"), "v0.3.0");
+    }
 }
 
 #[cfg(test)]

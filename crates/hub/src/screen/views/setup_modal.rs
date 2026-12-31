@@ -77,7 +77,10 @@ pub fn render_setup_modal(
                     .child(if installing {
                         "Installing: plugins come next when it finishes.".to_string()
                     } else if let Some(version) = &newest {
-                        format!("v{} is already installed.", version.metadata.version)
+                        format!(
+                            "{} is already installed.",
+                            crate::service::installer_service::version_label(&version.metadata.version)
+                        )
                     } else {
                         "Pick a release above to install it.".to_string()
                     }),
