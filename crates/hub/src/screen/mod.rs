@@ -1058,6 +1058,7 @@ impl EntryScreen {
 
         cx.spawn(async move |entity, cx| {
             let progress_for_task = progress.clone();
+            let checkout = src.clone();
             let _build = cx.background_executor().spawn(async move {
                 crate::service::installer_service::compile_engine_src_with_progress(
                     &src,
@@ -1087,23 +1088,17 @@ impl EntryScreen {
                     this.state.ui.build_progress = None;
                     match result {
                         Ok(binary) => {
-                            let current_dir = binary
-                                .parent()
-                                .map(|p| p.to_path_buf())
-                                .unwrap_or_default();
+                            if let Err(e) = crate::service::installer_service::launch_src_engine(
+                                &binary,
+                                &checkout,
+                                project.as_deref(),
+                            ) {
+                                tracing::error!("Failed to launch the src engine: {}", e);
+                            }
                             if let Some(project) = &project {
-                                let _ =
-                                    crate::service::installer_service::launch_engine_binary_for_project(
-                                        &binary, &current_dir, project,
-                                    );
-                                let _ = cx
-                                    .emit(crate::core::events::ProjectSelected {
-                                        path: project.clone(),
-                                    });
-                            } else {
-                                let _ = crate::service::installer_service::launch_engine_binary(
-                                    &binary, &current_dir,
-                                );
+                                cx.emit(crate::core::events::ProjectSelected {
+                                    path: project.clone(),
+                                });
                             }
                         }
                         Err(e) => {
