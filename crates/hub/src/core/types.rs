@@ -29,6 +29,14 @@ pub struct EnginePrompt {
     pub error: Option<String>,
 }
 
+/// What a source build was started for, kept to run it again.
+#[derive(Clone, Debug)]
+pub struct SrcBuildRequest {
+    pub src: PathBuf,
+    /// The project to open once built; `None` starts the engine alone.
+    pub project: Option<PathBuf>,
+}
+
 // ── Navigation ────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

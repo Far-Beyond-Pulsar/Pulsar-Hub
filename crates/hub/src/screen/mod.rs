@@ -1054,6 +1054,7 @@ impl EntryScreen {
         ));
         self.state.ui.build_progress = Some(progress.clone());
         self.state.ui.building_src = true;
+        self.state.ui.failed_src_build = None;
         cx.notify();
 
         cx.spawn(async move |entity, cx| {
@@ -1084,17 +1085,17 @@ impl EntryScreen {
             let project = project.clone();
             let _ = cx.update(|cx| {
                 entity.update(cx, |this, cx| {
-                    this.state.ui.building_src = false;
-                    this.state.ui.build_progress = None;
-                    match result {
-                        Ok(binary) => {
-                            if let Err(e) = crate::service::installer_service::launch_src_engine(
-                                &binary,
-                                &checkout,
-                                project.as_deref(),
-                            ) {
-                                tracing::error!("Failed to launch the src engine: {}", e);
-                            }
+                    let started = result.and_then(|binary| {
+                        crate::service::installer_service::launch_src_engine(
+                            &binary,
+                            &checkout,
+                            project.as_deref(),
+                        )
+                        .map_err(|e| format!("The engine was built but did not start: {e}"))
+                    });
+                    match started {
+                        Ok(()) => {
+                            this.close_src_build(cx);
                             if let Some(project) = &project {
                                 cx.emit(crate::core::events::ProjectSelected {
                                     path: project.clone(),
@@ -1102,7 +1103,14 @@ impl EntryScreen {
                             }
                         }
                         Err(e) => {
-                            tracing::error!("Failed to build the src engine: {}", e);
+                            tracing::error!("The src engine did not start: {}", e);
+                            // The overlay stays open to show why.
+                            progress.lock().error = Some(e);
+                            this.state.ui.failed_src_build =
+                                Some(crate::core::types::SrcBuildRequest {
+                                    src: checkout,
+                                    project,
+                                });
                         }
                     }
                     cx.notify();
@@ -1110,6 +1118,21 @@ impl EntryScreen {
             });
         })
         .detach();
+    }
+
+    /// Close the source build's overlay.
+    pub(crate) fn close_src_build(&mut self, cx: &mut Context<Self>) {
+        self.state.ui.building_src = false;
+        self.state.ui.build_progress = None;
+        self.state.ui.failed_src_build = None;
+        cx.notify();
+    }
+
+    /// Run the source build that failed again.
+    pub(crate) fn retry_src_build(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.state.ui.failed_src_build.take() {
+            self.start_src_build(request.src, request.project, cx);
+        }
     }
 
     /// The installed-version list, including the special local "src" engine.

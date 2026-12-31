@@ -1,6 +1,7 @@
 use gpui::prelude::*;
 use gpui::*;
 use ui::{
+    button::{Button, ButtonVariants as _},
     h_flex, scroll::ScrollbarAxis, spinner::Spinner, v_flex, ActiveTheme as _, StyledExt as _,
 };
 
@@ -13,6 +14,7 @@ pub fn render_src_build_overlay(
     screen: &mut EntryScreen,
     cx: &mut Context<EntryScreen>,
 ) -> AnyElement {
+    let failed = screen.state.ui.failed_src_build.is_some();
     let theme = cx.theme();
     let Some(progress) = screen.state.ui.build_progress.clone() else {
         return h_flex()
@@ -54,8 +56,9 @@ pub fn render_src_build_overlay(
     } else {
         done.to_string()
     };
+    let full_log = logs.join("\n");
     let status_text = match &error {
-        Some(e) => format!("Build failed: {}", e),
+        Some(_) => "Failed".to_string(),
         None if done == 0 => "Preparing…".to_string(),
         None if done >= total && total > 0 => "Done".to_string(),
         None => "Building".to_string(),
@@ -89,13 +92,19 @@ pub fn render_src_build_overlay(
                             h_flex()
                                 .gap_2()
                                 .items_center()
-                                .child(Spinner::new().color(theme.foreground))
+                                .when(!failed, |this| {
+                                    this.child(Spinner::new().color(theme.foreground))
+                                })
                                 .child(
                                     div()
                                         .text_lg()
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(theme.foreground)
-                                        .child("Building engine from source"),
+                                        .child(if failed {
+                                            "Source build failed"
+                                        } else {
+                                            "Building engine from source"
+                                        }),
                                 ),
                         )
                         .child(
@@ -119,6 +128,18 @@ pub fn render_src_build_overlay(
                             current
                         }),
                 )
+                .when_some(error.clone().filter(|_| failed), |this, error| {
+                    this.child(
+                        div()
+                            .id("src-build-error")
+                            .w_full()
+                            .max_h(px(160.))
+                            .overflow_y_scroll()
+                            .text_sm()
+                            .text_color(theme.danger)
+                            .child(error),
+                    )
+                })
                 // Compiler output log box
                 .child(
                     v_flex()
@@ -175,7 +196,44 @@ pub fn render_src_build_overlay(
                                     theme.accent
                                 }),
                         ),
-                ),
+                )
+                .when(failed, |this| {
+                    this.child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                Button::new("src-build-copy")
+                                    .label("Copy log")
+                                    .compact()
+                                    .ghost()
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            full_log.clone(),
+                                        ));
+                                    }),
+                            )
+                            .child(
+                                Button::new("src-build-close")
+                                    .label("Close")
+                                    .compact()
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_src_build(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("src-build-retry")
+                                    .label("Try again")
+                                    .primary()
+                                    .compact()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.retry_src_build(cx);
+                                    })),
+                            ),
+                    )
+                }),
         )
         .into_any_element()
 }
