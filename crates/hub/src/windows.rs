@@ -18,6 +18,7 @@ impl HubSettingsWindow {
     pub fn new(project_path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Populate the settings schema registry before rendering.
         crate::service::settings_schema::register(engine_state::global_config());
+        crate::service::saved_settings::load(project_path.as_deref());
         let screen =
             cx.new(|cx| ui_settings::ModernSettingsScreen::new(project_path.clone(), window, cx));
         Self {
