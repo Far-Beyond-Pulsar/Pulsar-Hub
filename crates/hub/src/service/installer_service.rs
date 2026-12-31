@@ -1579,6 +1579,7 @@ pub fn compile_engine_src_with_progress(
     let mut child = match cargo
         .arg("build")
         .arg("--release")
+        .args(incremental_args(src))
         .args(src_build_args(src))
         .arg("--message-format=json-render-diagnostics")
         // Color codes would end up in the log and hide the errors in it.
@@ -1750,6 +1751,25 @@ fn build_failure_message(progress: &BuildProgress) -> String {
 fn loads_shared_libraries(src: &Path) -> bool {
     src.join("crates/external/pulsar-profiling/crates/profiling_impl/Cargo.toml")
         .is_file()
+}
+
+/// Turns on incremental compilation, which release builds leave off, once the
+/// checkout has a built editor. A `CARGO_INCREMENTAL` or `build.incremental` set
+/// by the user still decides, and unlike that variable this is accepted by
+/// sccache. The first build after the switch compiles the workspace's crates
+/// again, as cargo keeps the two kinds of build apart.
+fn incremental_args(src: &Path) -> &'static [&'static str] {
+    let built_before = src_binary_candidates(src).iter().any(|exe| {
+        // Cargo removes the editor before it links a new one, so a build that was stopped can
+        // leave none. The incremental data shows that there was one; the empty folder does not.
+        let data = std::fs::read_dir(exe.with_file_name("incremental"));
+        exe.is_file() || data.is_ok_and(|mut data| data.next().is_some())
+    });
+    if built_before {
+        &["--config", "profile.release.incremental=true"]
+    } else {
+        &[]
+    }
 }
 
 /// What to build besides `--release`. The implementation libraries are loaded at run time and
@@ -2531,6 +2551,49 @@ mod install_size_tests {
         assert_eq!(measure_install_size(dir.path(), &cancel), Some(7));
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(measure_install_size(dir.path(), &cancel), None);
+    }
+}
+
+#[cfg(test)]
+mod incremental_build_tests {
+    use super::*;
+
+    #[test]
+    fn the_second_build_writes_incremental_data() {
+        // Set by the environment (as CI does), these decide instead of the Hub.
+        if ["CARGO_INCREMENTAL", "CARGO_TARGET_DIR"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some())
+        {
+            return;
+        }
+        let checkout = tempfile::tempdir().unwrap();
+        std::fs::create_dir(checkout.path().join("src")).unwrap();
+        std::fs::write(
+            checkout.path().join("Cargo.toml"),
+            "[package]\nname = \"pulsar_engine\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::write(checkout.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        let has_data = || {
+            std::fs::read_dir(checkout.path().join("target/release/incremental"))
+                .is_ok_and(|mut entries| entries.next().is_some())
+        };
+        let build = || compile_engine_src_with_progress(checkout.path(), Default::default());
+        build().unwrap();
+        assert!(!has_data());
+        std::fs::write(
+            checkout.path().join("src/main.rs"),
+            "fn main() { println!(); }\n",
+        )
+        .unwrap();
+        build().unwrap();
+        assert!(has_data());
+        // As after a build that was stopped while linking.
+        for exe in src_binary_candidates(checkout.path()) {
+            let _ = std::fs::remove_file(exe);
+        }
+        assert!(!incremental_args(checkout.path()).is_empty());
     }
 }
 
