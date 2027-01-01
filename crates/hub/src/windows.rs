@@ -87,6 +87,11 @@ impl Global for LastSettingsWindow {}
 /// one shows, and saving there would write it. With `Some(path)` it is scoped to that project's
 /// `.pulsar` TOML settings; with `None` it edits global editor settings.
 pub fn open_settings_window(project_path: Option<PathBuf>, cx: &mut App) {
+    // Saving settings writes the engine's own files, which the test folder does not move.
+    if crate::util::path_helpers::test_dir().is_some() {
+        tracing::warn!("Settings are off in a test folder");
+        return;
+    }
     let last = cx
         .try_global::<LastSettingsWindow>()
         .map(|last| (last.0, last.1 != project_path));

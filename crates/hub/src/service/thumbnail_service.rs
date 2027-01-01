@@ -16,9 +16,7 @@ impl ThumbnailService {
     }
 
     pub fn template_cache_dir() -> PathBuf {
-        directories::ProjectDirs::from("com", "Pulsar", "Pulsar_Engine")
-            .map(|d| d.cache_dir().join("template_thumbnails"))
-            .unwrap_or_else(|| PathBuf::from("template_thumbnails"))
+        crate::util::path_helpers::thumbnail_cache_dir()
     }
 
     pub fn template_cache_path(template: &Template) -> PathBuf {

@@ -764,6 +764,9 @@ pub fn open_install_dir(dir: &Path) {
 // ── Platform Helpers ────────────────────────────────────────────────────────
 
 pub fn platform_search_roots() -> Vec<PathBuf> {
+    if let Some(dir) = crate::util::path_helpers::test_dir() {
+        return vec![dir.join("engines")];
+    }
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .map(PathBuf::from)
@@ -801,6 +804,9 @@ pub fn platform_search_roots() -> Vec<PathBuf> {
 }
 
 pub fn default_install_path() -> PathBuf {
+    if let Some(dir) = crate::util::path_helpers::test_dir() {
+        return dir.join("engines");
+    }
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .map(PathBuf::from)

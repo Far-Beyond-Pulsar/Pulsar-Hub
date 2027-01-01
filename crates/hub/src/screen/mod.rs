@@ -168,8 +168,7 @@ impl EntryScreen {
             state.template_thumbnail_queue.push_back(tmpl.clone());
         }
 
-        let oobe_marker = directories::ProjectDirs::from("com", "Pulsar", "Pulsar_Engine")
-            .map(|d| d.data_dir().join("oobe_complete"));
+        let oobe_marker = crate::util::path_helpers::data_dir().map(|d| d.join("oobe_complete"));
         let is_fresh = oobe_marker.as_ref().map(|p| !p.exists()).unwrap_or(true);
         let force_oobe = crate::FORCE_OOBE.swap(false, Ordering::Relaxed);
         if is_fresh || force_oobe {
@@ -1618,6 +1617,12 @@ impl EntryScreen {
     }
 
     pub(crate) fn begin_github_sign_in(&mut self, cx: &mut Context<Self>) {
+        // The GitHub sign-in is shared with the engine, which the test folder does not move.
+        if crate::util::path_helpers::test_dir().is_some() {
+            self.state.auth.message = Some("GitHub sign-in is off in a test folder.".to_string());
+            cx.notify();
+            return;
+        }
         let Some(client_id) = pulsar_auth::github_client_id_from_env() else {
             self.state.auth.message =
                 Some("Set PULSAR_GITHUB_CLIENT_ID to enable GitHub sign-in.".to_string());
@@ -1730,6 +1735,9 @@ impl EntryScreen {
     }
 
     pub(crate) fn sign_out(&mut self, cx: &mut Context<Self>) {
+        if crate::util::path_helpers::test_dir().is_some() {
+            return;
+        }
         let _ = pulsar_auth::clear_cached_profile();
         let _ = pulsar_auth::clear_access_token();
         if let Some(ec) = engine_state::EngineContext::global() {

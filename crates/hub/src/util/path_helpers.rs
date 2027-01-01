@@ -10,21 +10,43 @@ pub fn normalize_project_path(path: &str) -> String {
     path.to_string()
 }
 
+/// Set `PULSAR_HUB_TEST_DIR` to try the Hub beside an installed one. Its data,
+/// cache, engines, projects and saved tokens then stay apart from the real ones.
+pub fn test_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("PULSAR_HUB_TEST_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+pub fn data_dir() -> Option<std::path::PathBuf> {
+    match test_dir() {
+        Some(dir) => Some(dir.join("data")),
+        None => directories::ProjectDirs::from("com", "Pulsar", "Pulsar_Engine")
+            .map(|d| d.data_dir().to_path_buf()),
+    }
+}
+
+pub fn cache_dir() -> Option<std::path::PathBuf> {
+    match test_dir() {
+        Some(dir) => Some(dir.join("cache")),
+        None => directories::ProjectDirs::from("com", "Pulsar", "Pulsar_Engine")
+            .map(|d| d.cache_dir().to_path_buf()),
+    }
+}
+
 pub fn appdata_dir() -> std::path::PathBuf {
-    directories::ProjectDirs::from("com", "Pulsar", "Pulsar_Engine")
-        .map(|d| d.data_dir().to_path_buf())
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
+    data_dir().unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
 pub fn recent_projects_path() -> std::path::PathBuf {
-    directories::ProjectDirs::from("com", "Pulsar", "Pulsar_Engine")
-        .map(|d| d.data_dir().join("recent_projects.json"))
+    data_dir()
+        .map(|d| d.join("recent_projects.json"))
         .unwrap_or_else(|| std::path::PathBuf::from("recent_projects.json"))
 }
 
 pub fn cloud_servers_path() -> std::path::PathBuf {
-    directories::ProjectDirs::from("com", "Pulsar", "Pulsar_Engine")
-        .map(|d| d.data_dir().join("cloud_servers.json"))
+    data_dir()
+        .map(|d| d.join("cloud_servers.json"))
         .unwrap_or_else(|| std::path::PathBuf::from("cloud_servers.json"))
 }
 
@@ -41,8 +63,8 @@ pub fn template_cache_dir() -> std::path::PathBuf {
 }
 
 pub fn thumbnail_cache_dir() -> std::path::PathBuf {
-    directories::ProjectDirs::from("com", "Pulsar", "Pulsar_Engine")
-        .map(|d| d.cache_dir().join("template_thumbnails"))
+    cache_dir()
+        .map(|d| d.join("template_thumbnails"))
         .unwrap_or_else(|| std::path::PathBuf::from("template_thumbnails"))
 }
 

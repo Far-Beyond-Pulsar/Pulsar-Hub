@@ -7,7 +7,12 @@ use std::path::Path;
 
 use crate::core::types::CloudServer;
 
-const SERVICE: &str = "pulsar-hub-cloud";
+fn service() -> &'static str {
+    match crate::util::path_helpers::test_dir() {
+        Some(_) => "pulsar-hub-cloud-test",
+        None => "pulsar-hub-cloud",
+    }
+}
 
 pub trait SecretStore {
     fn get(&self, account: &str) -> Option<String>;
@@ -20,7 +25,7 @@ pub struct Keychain;
 
 impl SecretStore for Keychain {
     fn get(&self, account: &str) -> Option<String> {
-        match keyring::Entry::new(SERVICE, account).and_then(|e| e.get_password()) {
+        match keyring::Entry::new(service(), account).and_then(|e| e.get_password()) {
             Ok(secret) => Some(secret),
             Err(keyring::Error::NoEntry) => None,
             Err(e) => {
@@ -31,13 +36,13 @@ impl SecretStore for Keychain {
     }
 
     fn set(&self, account: &str, secret: &str) -> Result<(), String> {
-        keyring::Entry::new(SERVICE, account)
+        keyring::Entry::new(service(), account)
             .and_then(|e| e.set_password(secret))
             .map_err(|e| e.to_string())
     }
 
     fn delete(&self, account: &str) {
-        match keyring::Entry::new(SERVICE, account).and_then(|e| e.delete_credential()) {
+        match keyring::Entry::new(service(), account).and_then(|e| e.delete_credential()) {
             Ok(()) | Err(keyring::Error::NoEntry) => {}
             Err(e) => tracing::warn!("Could not delete from the keychain: {e}"),
         }
