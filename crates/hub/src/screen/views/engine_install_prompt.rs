@@ -9,6 +9,7 @@ use crate::component::render_modal;
 use crate::core::types::EnginePrompt;
 use crate::screen::EntryScreen;
 use crate::service::engine_switch::{self, EngineChoice};
+use crate::service::installer_service::is_src_version;
 
 pub fn render_engine_install_prompt(
     screen: &mut EntryScreen,
@@ -60,20 +61,45 @@ fn render_required(
         .on_click(cx.listener(|this, _, _, cx| this.toggle_engine_choices(cx)));
     let list = choices.map(|choices| render_choices(choices, fetching, cx));
     let theme = cx.theme();
+    let name = &prompt.project_name;
+    let needs_src = !prompt.switching && is_src_version(&prompt.required);
+    let (title, message, hint) = if prompt.switching {
+        (
+            div().child("Switch Engine Version").into_any_element(),
+            if prompt.required.is_empty() {
+                format!("“{name}” doesn’t name an engine version.")
+            } else {
+                format!("“{name}” uses engine “{}”.", prompt.required)
+            },
+            "Pick the version to switch to. Add a source build in Engine Versions to see it here.",
+        )
+    } else if needs_src {
+        (
+            warning_title("Source Build Required", theme.warning).into_any_element(),
+            format!("“{name}” uses a source build of the engine, and none is set up."),
+            "Add your Pulsar-Native checkout with “Add src” in Engine Versions.",
+        )
+    } else {
+        (
+            warning_title("Engine Required", theme.warning).into_any_element(),
+            format!(
+                "“{name}” requires engine “{}”, which isn’t installed.",
+                prompt.required
+            ),
+            "Would you like to install it automatically?",
+        )
+    };
 
     render_modal(
-        warning_title("Engine Required", theme.warning),
+        title,
         v_flex()
             .gap_4()
-            .child(div().text_sm().text_color(theme.foreground).child(format!(
-                "“{}” requires engine “{}”, which isn’t installed.",
-                prompt.project_name, prompt.required
-            )))
+            .child(div().text_sm().text_color(theme.foreground).child(message))
             .child(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Would you like to install it automatically?"),
+                    .child(hint),
             )
             .children(list)
             .children(prompt.error.clone().map(|error| {
@@ -84,28 +110,41 @@ fn render_required(
                     .w_full()
                     .gap_2()
                     .justify_between()
-                    .child(dropdown)
+                    .child(div().when(!prompt.switching, |this| this.child(dropdown)))
                     .child(
                         h_flex()
                             .gap_2()
                             .child(
                                 Button::new("engine-prompt-cancel")
-                                    .label("Not now")
+                                    .label(if prompt.switching { "Cancel" } else { "Not now" })
                                     .compact()
                                     .ghost()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.close_engine_prompt(cx);
                                     })),
                             )
-                            .child(
-                                Button::new("engine-prompt-install")
-                                    .label("Install")
-                                    .primary()
-                                    .compact()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.install_engine_from_prompt(cx);
-                                    })),
-                            ),
+                            .when(needs_src, |this| {
+                                this.child(
+                                    Button::new("engine-prompt-versions")
+                                        .label("Open Engine Versions")
+                                        .primary()
+                                        .compact()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_versions_from_prompt(cx);
+                                        })),
+                                )
+                            })
+                            .when(!needs_src && !prompt.switching, |this| {
+                                this.child(
+                                    Button::new("engine-prompt-install")
+                                        .label("Install")
+                                        .primary()
+                                        .compact()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.install_engine_from_prompt(cx);
+                                        })),
+                                )
+                            }),
                     ),
             ),
         Some(std::rc::Rc::new(|this, _, cx| {
@@ -138,7 +177,9 @@ fn render_choices(
         None
     };
     let rows = choices.into_iter().enumerate().map(|(index, choice)| {
-        let status = if choice.installed {
+        let status = if is_src_version(&choice.version) {
+            "Source build"
+        } else if choice.installed {
             "Installed"
         } else {
             "Download"
@@ -184,6 +225,14 @@ fn render_switch_warning(
     } else {
         "Switch and install"
     };
+    let made_for = if prompt.required.is_empty() {
+        format!("“{}” doesn’t name an engine version.", prompt.project_name)
+    } else {
+        format!(
+            "“{}” was made for engine “{}”.",
+            prompt.project_name, prompt.required
+        )
+    };
     let theme = cx.theme();
 
     render_modal(
@@ -191,8 +240,7 @@ fn render_switch_warning(
         v_flex()
             .gap_4()
             .child(div().text_sm().text_color(theme.foreground).child(format!(
-                "“{}” was made for engine “{}”. Its Pulsar.toml will be changed to “{}”.",
-                prompt.project_name, prompt.required, requirement
+                "{made_for} Its Pulsar.toml will be changed to “{requirement}”."
             )))
             .child(div().text_sm().text_color(theme.danger).child(
                 "A different engine may fail to open the project, break scenes, assets or \

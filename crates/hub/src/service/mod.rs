@@ -1,4 +1,5 @@
 pub mod auth_service;
+pub mod build_stamp;
 pub mod cloud_service;
 pub mod credential_store;
 pub mod dependency_service;
@@ -15,6 +16,8 @@ pub mod launch_flags;
 pub mod plugin_service;
 pub mod project_service;
 pub mod release_signature;
+pub mod saved_settings;
+pub mod settings_schema;
 pub mod storage_service;
 pub mod template_cache_service;
 pub mod theme_service;

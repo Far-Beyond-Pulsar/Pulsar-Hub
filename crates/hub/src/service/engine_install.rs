@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 use walkdir::WalkDir;
 
 use super::installer_service::{parse_version, DownloadProgress, GitHubAsset, GitHubRelease};
-use super::{download, engine_package, release_signature};
+use super::{download, engine_package, launch_flags, release_signature};
 
 /// Downloads from the engine's own releases, which are signed from [`FIRST_SIGNED`] on.
 const ENGINE_DOWNLOADS: &str =
@@ -335,10 +335,21 @@ fn swap_in(staging: &Path, dest: &Path) -> Result<(), String> {
         let _ = std::fs::rename(&old, dest);
         return Err(format!("Could not install: {e}"));
     }
-    // Plugins are installed into an engine's own folder, so a reinstall keeps them.
-    keep_missing(&old.join("plugins"), &dest.join("plugins"));
+    keep_user_files(&old, dest);
     let _ = std::fs::remove_dir_all(&old);
     Ok(())
+}
+
+/// Plugins and launch flags are kept in an engine's own folder, so a reinstall moves them over.
+fn keep_user_files(old: &Path, new: &Path) {
+    keep_missing(&old.join("plugins"), &new.join("plugins"));
+    let flags = launch_flags::FILE_NAME;
+    if old.join(flags).is_file() {
+        // The release ships none, so the user's replaces whatever is there.
+        if let Err(e) = std::fs::rename(old.join(flags), new.join(flags)) {
+            tracing::warn!("Could not keep {flags}: {e}");
+        }
+    }
 }
 
 /// Move everything under `from` that `to` does not have.
@@ -578,6 +589,24 @@ mod tests {
         assert_eq!(read("stale"), None);
         assert!(!staging.exists());
         assert!(!root.path().join(".old-0.3.0").exists());
+    }
+
+    #[test]
+    fn a_reinstall_keeps_the_launch_flags() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = root.path().join("0.3.0");
+        let staging = root.path().join(".staging-0.3.0");
+        let flags = "[flags]\nWGPUI_RENDER_STATS = true\n";
+        folder(
+            &dest,
+            &[("pulsar", "old"), (launch_flags::FILE_NAME, flags)],
+        );
+        folder(&staging, &[("pulsar", "new")]);
+        swap_in(&staging, &dest).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dest.join(launch_flags::FILE_NAME)).unwrap(),
+            flags
+        );
     }
 
     #[test]

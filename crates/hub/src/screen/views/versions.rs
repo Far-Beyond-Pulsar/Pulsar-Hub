@@ -139,6 +139,8 @@ fn render_installed_grid(
                     let is_src = version.eq_ignore_ascii_case("src");
                     let menu_weak = cx.entity().downgrade();
                     let menu_path = path.clone();
+                    // Cargo is working in it, so it stays where it is.
+                    let can_move = !screen.is_building_src(&path, cx);
                     let menu_version = version.clone();
 
                     h_flex()
@@ -160,7 +162,7 @@ fn render_installed_grid(
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(theme.foreground)
                                 .truncate()
-                                .child(format!("v{}", version)),
+                                .child(installer_service::version_label(&version)),
                         )
                         .child(
                             v_flex()
@@ -296,6 +298,9 @@ fn render_installed_grid(
                                 submenu
                             });
 
+                            if !can_move {
+                                return menu;
+                            }
                             menu.menu_handler_with_icon("Move…", IconName::Folder, move |_, cx| {
                                 let _ = weak.update(cx, |this, cx| {
                                     this.move_engine_install(path.clone(), version.clone(), cx);

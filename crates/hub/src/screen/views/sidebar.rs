@@ -10,6 +10,8 @@ use crate::core::events::{FabSearchRequested, SettingsRequested};
 use crate::core::types::EntryScreenView;
 use crate::screen::EntryScreen;
 
+const KNOWN_ISSUES_URL: &str = "https://pulsarnative.com/docs/getting-started/known-issues";
+
 pub fn render_sidebar(screen: &mut EntryScreen, cx: &mut Context<EntryScreen>) -> impl IntoElement {
     let theme = cx.theme();
     let accent = theme.accent;
@@ -451,6 +453,27 @@ pub fn render_sidebar(screen: &mut EntryScreen, cx: &mut Context<EntryScreen>) -
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.open_dependency_dialog(cx);
                         })),
+                )
+                .child(
+                    h_flex()
+                        .id("nav-known-issues")
+                        .w_full()
+                        .gap_2p5()
+                        .items_center()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .hover(|this| this.bg(hover_bg))
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(px(15.))
+                                .text_color(muted_fg),
+                        )
+                        .child(div().text_sm().text_color(muted_fg).child("Known issues"))
+                        .on_click(|_, _, _| {
+                            let _ = open::that(KNOWN_ISSUES_URL);
+                        }),
                 )
                 .child(
                     h_flex()

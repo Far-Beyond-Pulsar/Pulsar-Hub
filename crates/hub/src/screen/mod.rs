@@ -124,6 +124,13 @@ impl EntryScreen {
         let inputs = InputEntities::new(window, cx);
         let self_entity = cx.entity().clone();
         let downloads = state.download_manager_view.clone();
+        cx.subscribe(
+            &downloads,
+            |this, _, event: &crate::screen::views::download_manager::RetrySrcBuild, cx| {
+                this.start_src_build(event.src.clone(), event.open.clone(), cx);
+            },
+        )
+        .detach();
         let release_list = cx.new(|cx| {
             crate::screen::views::release_list::ReleaseListView::new(&self_entity, downloads, cx)
         });
@@ -976,9 +983,13 @@ impl EntryScreen {
     /// If the declared engine is installed, it is launched with the project
     /// path as a CLI argument (instant open). If it's required but missing, an
     /// auto-install prompt is shown instead. With no declared requirement it
-    /// falls back to the newest installed engine, or emits `ProjectSelected`
-    /// for the embedder to handle when none is installed.
+    /// falls back to the newest installed engine, then to the source build, or
+    /// emits `ProjectSelected` for the embedder to handle when there is neither.
     pub(crate) fn launch_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.state.ui.launch_errors.remove(&path);
+        self.state
+            .download_manager_view
+            .update(cx, |view, _| view.forget_failure(&path));
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -1002,16 +1013,14 @@ impl EntryScreen {
                 if let Some(src) = self.state.src_engine_path.clone() {
                     self.launch_src_project(src, &path, cx);
                 } else {
-                    tracing::warn!(
-                        "Project '{}' targets the 'src' engine but no source checkout is configured",
-                        path.display()
-                    );
+                    // Explains that a source build has to be added first.
+                    self.request_engine_install(path, req, cx);
                 }
                 return;
             }
             Some(req) if self.engine_requirement_satisfied(&req) => {
                 if let Some(dir) = self.installed_engine_dir_satisfying(&req) {
-                    self.launch_project_with_engine(dir, &path);
+                    self.launch_project_with_engine(dir, &path, cx);
                     cx.emit(ProjectSelected { path });
                     return;
                 }
@@ -1026,52 +1035,66 @@ impl EntryScreen {
 
         // No usable engine requirement → open with the newest installed engine if any.
         if let Some(dir) = self.newest_installed_engine_dir() {
-            self.launch_project_with_engine(dir, &path);
+            self.launch_project_with_engine(dir, &path, cx);
+        } else if let Some(src) = self.state.src_engine_path.clone() {
+            self.launch_src_project(src, &path, cx);
+            return;
         }
         cx.emit(ProjectSelected { path });
     }
 
-    /// Compile the engine from the local `src` checkout in the background, then
-    /// launch the target project in it. Keeps the hub window open (showing the
-    /// build overlay) until the build finishes so the task isn't cancelled.
+    /// Build the local `src` checkout in the background, then open `project` in it. The Hub stays
+    /// usable meanwhile.
     fn launch_src_project(&mut self, src: PathBuf, project: &Path, cx: &mut Context<Self>) {
-        self.start_src_build(src, Some(project.to_path_buf()), cx);
+        self.start_src_build(src, vec![Some(project.to_path_buf())], cx);
     }
 
-    /// Compile the `src` engine standalone (no project) and launch it.
+    /// Build the `src` engine in the background and start it without a project.
     pub(crate) fn launch_src_standalone(&mut self, src: PathBuf, cx: &mut Context<Self>) {
-        self.start_src_build(src, None, cx);
+        self.start_src_build(src, vec![None], cx);
     }
 
-    /// Kick off a `cargo build --release` of the local `src` checkout, streaming
-    /// progress into `ui.build_progress` (re-rendering the overlay via a poll),
-    /// then launch the built engine — with `project` (and close the window) when
-    /// provided, otherwise standalone.
-    fn start_src_build(&mut self, src: PathBuf, project: Option<PathBuf>, cx: &mut Context<Self>) {
-        use parking_lot::Mutex as PM;
-        let progress = std::sync::Arc::new(PM::new(
-            crate::service::installer_service::BuildProgress::default(),
-        ));
-        self.state.ui.build_progress = Some(progress.clone());
-        self.state.ui.building_src = true;
+    /// Whether the checkout `src` is being built, so that it has to stay where it is.
+    pub(crate) fn is_building_src(&self, src: &Path, cx: &App) -> bool {
+        self.state.download_manager_view.read(cx).is_building(src)
+    }
+
+    /// Build the checkout `src` in the background, with its progress in the Downloads panel, then
+    /// start the engine for each of `open`. A build of it that is already running opens them too.
+    fn start_src_build(
+        &mut self,
+        src: PathBuf,
+        open: Vec<Option<PathBuf>>,
+        cx: &mut Context<Self>,
+    ) {
+        let downloads = self.state.download_manager_view.clone();
+        let progress = downloads.update(cx, |view, cx| {
+            cx.notify();
+            view.begin_src_build(&src, open)
+        });
         cx.notify();
+        let Some(progress) = progress else {
+            return;
+        };
 
         cx.spawn(async move |entity, cx| {
-            let progress_for_task = progress.clone();
-            let _build = cx.background_executor().spawn(async move {
+            let checkout = src.clone();
+            let build_progress = progress.clone();
+            let build = cx.background_executor().spawn(async move {
                 crate::service::installer_service::compile_engine_src_with_progress(
                     &src,
-                    progress_for_task,
+                    build_progress,
                 )
             });
 
-            // Poll so the overlay re-renders as compiler output arrives.
+            // Poll so the progress shown follows the compiler's output.
             loop {
                 cx.background_executor()
-                    .timer(std::time::Duration::from_millis(150))
+                    .timer(std::time::Duration::from_millis(250))
                     .await;
                 let finished = progress.lock().finished;
                 let _ = cx.update(|cx| {
+                    downloads.update(cx, |_, cx| cx.notify());
                     let _ = entity.update(cx, |_, cx| cx.notify());
                 });
                 if finished {
@@ -1079,40 +1102,148 @@ impl EntryScreen {
                 }
             }
 
-            let result = _build.await;
-            let project = project.clone();
+            let result = build.await;
+            let open = cx.update(|cx| downloads.read(cx).src_build_targets(&checkout));
+            // Off the UI thread: Windows scans a newly built program before it starts it.
+            let started = match result {
+                Ok(binary) => {
+                    let (src, open) = (checkout.clone(), open.clone());
+                    Ok(cx
+                        .background_executor()
+                        .spawn(async move {
+                            open.into_iter()
+                                .map(|target| {
+                                    let editor = crate::service::installer_service::launch_src_engine(
+                                        &binary,
+                                        &src,
+                                        target.as_deref(),
+                                    );
+                                    (target, editor)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .await)
+                }
+                Err(e) => Err(e),
+            };
             let _ = cx.update(|cx| {
                 entity.update(cx, |this, cx| {
-                    this.state.ui.building_src = false;
-                    this.state.ui.build_progress = None;
-                    match result {
-                        Ok(binary) => {
-                            let current_dir = binary
-                                .parent()
-                                .map(|p| p.to_path_buf())
-                                .unwrap_or_default();
-                            if let Some(project) = &project {
-                                let _ =
-                                    crate::service::installer_service::launch_engine_binary_for_project(
-                                        &binary, &current_dir, project,
-                                    );
-                                let _ = cx
-                                    .emit(crate::core::events::ProjectSelected {
-                                        path: project.clone(),
-                                    });
-                            } else {
-                                let _ = crate::service::installer_service::launch_engine_binary(
-                                    &binary, &current_dir,
-                                );
+                    let listed = downloads.read(cx).src_build_targets(&checkout);
+                    // What did not start stays listed, to try again.
+                    let mut failed = Vec::new();
+                    let mut error = None;
+                    // Asked for while the build was stopping or the editors were starting.
+                    let mut late = Vec::new();
+                    match started {
+                        Ok(started) => {
+                            late.extend(listed.iter().filter(|t| !open.contains(t)).cloned());
+                            for (target, editor) in started {
+                                // Stopped while it was starting, or moved: then the late one
+                                // opens it in its new place.
+                                if !listed.contains(&target) {
+                                    if let Ok(mut editor) = editor {
+                                        let _ = editor.kill();
+                                    }
+                                    continue;
+                                }
+                                match (editor, target) {
+                                    (Ok(editor), Some(path)) => {
+                                        this.track_editor(path.clone(), editor, cx);
+                                        cx.emit(ProjectSelected { path });
+                                    }
+                                    (Ok(_), None) => {}
+                                    (Err(e), target) => {
+                                        error = Some(format!(
+                                            "The engine was built but did not start: {e}"
+                                        ));
+                                        failed.push(target);
+                                    }
+                                }
                             }
                         }
+                        Err(_) if progress.lock().stopped => late = listed,
                         Err(e) => {
-                            tracing::error!("Failed to build the src engine: {}", e);
+                            error = Some(e);
+                            failed = listed;
                         }
                     }
+                    if let Some(e) = &error {
+                        tracing::error!("The src engine did not start: {}", e);
+                        failed.append(&mut late);
+                    }
+                    downloads.update(cx, |view, cx| {
+                        view.finish_src_build(&checkout, failed, error);
+                        cx.notify();
+                    });
+                    if !late.is_empty() {
+                        this.start_src_build(checkout, late, cx);
+                    }
                     cx.notify();
-                });
+                })
             });
+        })
+        .detach();
+    }
+
+    /// What `project` is busy with, for its row.
+    pub(crate) fn project_activity(&self, project: &Path, cx: &App) -> Option<ProjectActivity> {
+        let building = self.state.download_manager_view.read(cx).activity_of(project);
+        building
+            .or_else(|| {
+                let error = self.state.ui.launch_errors.get(project)?;
+                Some(ProjectActivity::Failed(error.clone()))
+            })
+            .or_else(|| {
+                let running = self.state.ui.open_editors.iter().any(|(p, _)| p == project);
+                running.then_some(ProjectActivity::Running)
+            })
+    }
+
+    /// The Play button: opens the project, or stops the build that was going to open it.
+    pub(crate) fn open_or_stop_project(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if matches!(
+            self.project_activity(&path, cx),
+            Some(ProjectActivity::Building { .. })
+        ) {
+            self.state.download_manager_view.update(cx, |view, cx| {
+                view.stop_opening(&path);
+                cx.notify();
+            });
+            cx.notify();
+        } else {
+            self.launch_project(path, cx);
+        }
+    }
+
+    /// Shows `project` as running until `editor` ends.
+    fn track_editor(
+        &mut self,
+        project: PathBuf,
+        editor: std::process::Child,
+        cx: &mut Context<Self>,
+    ) {
+        let watching = !self.state.ui.open_editors.is_empty();
+        self.state.ui.open_editors.push((project, editor));
+        cx.notify();
+        if watching {
+            return;
+        }
+        cx.spawn(async move |entity, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(1))
+                .await;
+            let more = entity.update(cx, |this, cx| {
+                let editors = &mut this.state.ui.open_editors;
+                let before = editors.len();
+                editors.retain_mut(|(_, editor)| matches!(editor.try_wait(), Ok(None)));
+                if editors.len() != before {
+                    cx.notify();
+                }
+                !this.state.ui.open_editors.is_empty()
+            });
+            if !more.unwrap_or(false) {
+                break;
+            }
         })
         .detach();
     }
@@ -1204,38 +1335,38 @@ impl EntryScreen {
         .detach();
     }
 
-    fn launch_project_with_engine(&self, install_dir: PathBuf, project: &Path) {
+    fn launch_project_with_engine(
+        &mut self,
+        install_dir: PathBuf,
+        project: &Path,
+        cx: &mut Context<Self>,
+    ) {
         // Spawn synchronously: the caller closes the hub window right after
         // (`ProjectSelected`), so a spawned task would be cancelled before
         // the engine process starts.
-        if let Err(e) =
-            crate::service::installer_service::launch_engine_for_project(&install_dir, project)
-        {
-            tracing::error!("Failed to launch engine for project: {}", e);
+        match crate::service::installer_service::launch_engine_for_project(&install_dir, project) {
+            Ok(editor) => self.track_editor(project.to_path_buf(), editor, cx),
+            Err(e) => {
+                tracing::error!("Failed to launch engine for project: {}", e);
+                self.state
+                    .ui
+                    .launch_errors
+                    .insert(project.to_path_buf(), format!("The engine did not start: {e}"));
+                cx.notify();
+            }
         }
     }
 
-    /// The newest installed engine dir that satisfies `required`.
+    /// The dir of the installed engine a project asking for `required` opens in.
     fn installed_engine_dir_satisfying(&self, required: &str) -> Option<PathBuf> {
         use crate::service::installer_service as svc;
-        self.state
-            .versions
-            .installed
-            .iter()
-            .filter(|v| svc::installed_satisfies(&v.metadata.version, required))
-            .max_by(|a, b| {
-                svc::parse_version(&a.metadata.version)
-                    .cmp(&svc::parse_version(&b.metadata.version))
-            })
+        svc::installed_for(&self.state.versions.installed, required)
             .map(|v| v.metadata.install_path.clone())
     }
 
-    /// The newest installed engine dir, if any.
+    /// The newest downloaded engine's dir, if any.
     fn newest_installed_engine_dir(&self) -> Option<PathBuf> {
-        self.state
-            .versions
-            .installed
-            .first()
+        crate::service::installer_service::newest_release_install(&self.state.versions.installed)
             .map(|v| v.metadata.install_path.clone())
     }
 
@@ -1262,6 +1393,18 @@ impl EntryScreen {
                     let _ = entity.update(cx, |this, cx| {
                         match result {
                             Ok(destination) => {
+                                this.state.download_manager_view.update(cx, |view, _| {
+                                    view.folder_moved(&path, &destination)
+                                });
+                                let ui = &mut this.state.ui;
+                                for (project, _) in &mut ui.open_editors {
+                                    if *project == path {
+                                        project.clone_from(&destination);
+                                    }
+                                }
+                                if let Some(error) = ui.launch_errors.remove(&path) {
+                                    ui.launch_errors.insert(destination.clone(), error);
+                                }
                                 let old_path = path.to_string_lossy().to_string();
                                 if let Some(project) = this
                                     .state
@@ -1297,7 +1440,21 @@ impl EntryScreen {
             if let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await {
                 let parent = folder.path().to_path_buf();
                 let is_src = version.eq_ignore_ascii_case("src");
-                let _ = entity.update(cx, |this, _| this.state.engine_size_task = None);
+                let source = path.clone();
+                let building = entity
+                    .update(cx, |this, cx| {
+                        let building = this.is_building_src(&path, cx);
+                        if !building {
+                            this.state.engine_size_task = None;
+                        }
+                        building
+                    })
+                    .unwrap_or(true);
+                if building {
+                    // It started while the folder was being picked.
+                    tracing::warn!("Not moving {}: it is being built", path.display());
+                    return;
+                }
                 let result: Result<PathBuf, String> = cx
                     .background_executor()
                     .spawn(async move {
@@ -1325,6 +1482,9 @@ impl EntryScreen {
                     let _ = entity.update(cx, |this, cx| {
                         match result {
                             Ok(destination) => {
+                                this.state.download_manager_view.update(cx, |view, _| {
+                                    view.folder_moved(&source, &destination)
+                                });
                                 if is_src {
                                     this.state.src_engine_path = Some(destination.clone());
                                     if let Err(error) = std::fs::write(
@@ -2518,22 +2678,11 @@ impl EntryScreen {
     /// Recompose `available_releases` from all sources, filtered by the
     /// selected channels and ordered newest-first by publish date.
     fn rebuild_available_releases(&mut self) {
-        use crate::service::installer_service as svc;
-        let channels = self.state.versions.selected_channels.clone();
-        let mut out: Vec<svc::GitHubRelease> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for src in &self.state.versions.channel_sources {
-            for release in &src.fetched {
-                let included = channels
-                    .iter()
-                    .any(|ch| ch.repo() == src.repo && ch.includes(release));
-                if included && seen.insert(release.tag_name.clone()) {
-                    out.push(release.clone());
-                }
-            }
-        }
-        svc::sort_releases_newest_first(&mut out);
-        self.state.versions.available_releases = out;
+        self.state.versions.available_releases =
+            crate::service::installer_service::releases_for_channels(
+                &self.state.versions.channel_sources,
+                &self.state.versions.selected_channels,
+            );
     }
 
     /// Recompute `has_more` from the sources that back the selected channels.
@@ -2825,6 +2974,29 @@ impl EntryScreen {
         required: String,
         cx: &mut Context<Self>,
     ) {
+        self.open_engine_prompt(project_path, required, false, cx);
+    }
+
+    /// Let the user move a project to any other engine version.
+    pub(crate) fn request_engine_switch(
+        &mut self,
+        project_path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let required = self
+            .required_engine_for_project(&project_path)
+            .unwrap_or_default();
+        self.open_engine_prompt(project_path, required, true, cx);
+        self.load_engine_choices(cx);
+    }
+
+    fn open_engine_prompt(
+        &mut self,
+        project_path: std::path::PathBuf,
+        required: String,
+        switching: bool,
+        cx: &mut Context<Self>,
+    ) {
         let project_name = project_path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -2833,7 +3005,8 @@ impl EntryScreen {
             project_name,
             project_path: project_path.to_string_lossy().to_string(),
             required,
-            choosing: false,
+            switching,
+            choosing: switching,
             switch_to: None,
             error: None,
         });
@@ -2845,6 +3018,23 @@ impl EntryScreen {
         cx.notify();
     }
 
+    /// Leave the prompt for the Engine Versions screen, where a source build is added.
+    pub(crate) fn open_versions_from_prompt(&mut self, cx: &mut Context<Self>) {
+        self.state.ui.engine_prompt = None;
+        // An engine's own page would cover the list.
+        self.state.version_detail = None;
+        self.state.ui.view = EntryScreenView::Versions;
+        self.load_engine_choices(cx);
+        cx.notify();
+    }
+
+    /// Fetch the releases on offer unless they are here or on their way.
+    fn load_engine_choices(&mut self, cx: &mut Context<Self>) {
+        if self.state.versions.available_releases.is_empty() && !self.state.versions.fetching {
+            self.refresh_versions(cx);
+        }
+    }
+
     /// Open or close the prompt's list of other engine versions.
     pub(crate) fn toggle_engine_choices(&mut self, cx: &mut Context<Self>) {
         let Some(prompt) = self.state.ui.engine_prompt.as_mut() else {
@@ -2852,11 +3042,8 @@ impl EntryScreen {
         };
         prompt.choosing = !prompt.choosing;
         prompt.error = None;
-        if prompt.choosing
-            && self.state.versions.available_releases.is_empty()
-            && !self.state.versions.fetching
-        {
-            self.refresh_versions(cx);
+        if prompt.choosing {
+            self.load_engine_choices(cx);
         }
         cx.notify();
     }
@@ -2869,7 +3056,7 @@ impl EntryScreen {
         cx: &mut Context<Self>,
     ) {
         if let Some(prompt) = self.state.ui.engine_prompt.as_mut() {
-            prompt.choosing = false;
+            prompt.choosing = prompt.switching;
             prompt.switch_to = choice;
             cx.notify();
         }
@@ -2948,27 +3135,10 @@ impl EntryScreen {
     }
 
     fn pick_engine_tag(&self, required: &str) -> Option<String> {
-        use crate::service::installer_service as svc;
-        let releases = &self.state.versions.available_releases;
-        // Exact tag match first (covers nightly hashes and exact versions).
-        if let Some(r) = releases.iter().find(|r| r.tag_name == required) {
-            return Some(r.tag_name.clone());
-        }
-        if required.to_lowercase().starts_with("nightly-") {
-            return None;
-        }
-        let min = svc::required_min_version(required)?;
-        // Releases are sorted newest-first, so the first satisfying release wins.
-        for r in releases {
-            if svc::find_platform_asset(r).is_some()
-                && svc::parse_version(&r.tag_name)
-                    .map(|v| v >= min)
-                    .unwrap_or(false)
-            {
-                return Some(r.tag_name.clone());
-            }
-        }
-        None
+        crate::service::installer_service::pick_release_tag(
+            &self.state.versions.available_releases,
+            required,
+        )
     }
 
     /// Open the full-screen release-notes modal for the given installed engine version.
@@ -3024,15 +3194,8 @@ impl EntryScreen {
         let dl_id = format!("engine-{}", tag);
 
         let dm_view = self.state.download_manager_view.clone();
-        // A second click while the download runs changes nothing.
-        let running = dm_view.read(cx).items.iter().any(|item| {
-            item.id == dl_id
-                && matches!(
-                    item.status,
-                    crate::core::types::DownloadStatus::Downloading { .. }
-                )
-        });
-        if running {
+        // A second download would write to the same files.
+        if dm_view.read(cx).is_downloading(&dl_id) {
             return;
         }
         dm_view.update(cx, |view, cx| {
@@ -3218,12 +3381,21 @@ impl EntryScreen {
         pending.removing = true;
         pending.error = None;
         let path = pending.path.clone();
+        let project_dirs: Vec<PathBuf> = self
+            .state
+            .recent_projects
+            .projects
+            .iter()
+            .map(|project| PathBuf::from(&project.path))
+            .collect();
         self.state.engine_size_task = None;
         cx.notify();
         cx.spawn(async move |entity, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { crate::service::installer_service::remove_version(&path) })
+                .spawn(async move {
+                    crate::service::installer_service::remove_version(&path, &project_dirs)
+                })
                 .await;
             let _ = cx.update(|cx| {
                 entity.update(cx, |this, cx| {

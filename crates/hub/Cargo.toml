@@ -14,6 +14,7 @@ wgpui-motion = { git = "https://github.com/Far-Beyond-Pulsar/WGPUI-Motion", rev 
 # Pulsar-Native crates
 pulsar_auth.workspace = true
 engine_state.workspace = true
+pulsar_settings.workspace = true
 engine_fs = { workspace = true, features = ["remote"] }
 window_manager.workspace = true
 ui_shell.workspace = true

@@ -27,7 +27,10 @@ pub fn render_remove_engine_modal(
         )
     } else {
         (
-            format!("Remove engine {}?", pending.version),
+            format!(
+                "Remove engine {}?",
+                crate::service::installer_service::version_label(&pending.version)
+            ),
             format!(
                 "This permanently deletes the folder and everything in it ({}).",
                 pending

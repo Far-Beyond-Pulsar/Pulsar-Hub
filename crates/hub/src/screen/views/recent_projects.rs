@@ -7,8 +7,9 @@ use ui::{Sizable as _,
 };
 
 use crate::core::state::ProjectFilter;
-use crate::core::types::{EntryScreenView, GitFetchStatus};
+use crate::core::types::{EntryScreenView, GitFetchStatus, ProjectActivity};
 use crate::screen::EntryScreen;
+use crate::service::installer_service::{is_src_version, version_label};
 use crate::service::project_service::RecentProject;
 use crate::util::formatters::format_timestamp;
 use crate::util::path_helpers::normalize_project_path;
@@ -72,7 +73,18 @@ pub fn render_recent_projects(
         .px_8()
         .pt_5()
         .pb_6()
-        .children(last_opened.map(|project| render_continue_card(&project, cx)))
+        .children(last_opened.map(|project| {
+            let activity = screen.project_activity(Path::new(&project.path), cx);
+            v_flex()
+                .w_full()
+                .mb_5()
+                .gap_2()
+                .child(render_continue_card(&project, activity.as_ref(), cx))
+                .children(
+                    render_activity(activity.as_ref(), &theme)
+                        .map(|activity| div().w_full().px_4().child(activity)),
+                )
+        }))
         .child(
             h_flex()
                 .w_full()
@@ -276,17 +288,77 @@ fn choice_button(id: &'static str, label: &'static str, selected: bool) -> Butto
     }
 }
 
+/// The icon and label of the project's Play button, which stops the engine's build while it runs.
+fn play_button(activity: Option<&ProjectActivity>) -> (IconName, &'static str) {
+    match activity {
+        Some(ProjectActivity::Building { .. }) => (IconName::Square, "Stop build"),
+        _ => (IconName::Play, "Open project"),
+    }
+}
+
+/// What the project is busy with, for the space below it: the progress of the engine's build, why
+/// it did not open, or that its editor is running.
+fn render_activity(activity: Option<&ProjectActivity>, theme: &ui::Theme) -> Option<AnyElement> {
+    let (text, color, bar) = match activity? {
+        ProjectActivity::Building { fraction, step } => (
+            format!("Building the engine · {step}"),
+            theme.muted_foreground,
+            Some(*fraction),
+        ),
+        ProjectActivity::Failed(error) => (
+            error.lines().next().unwrap_or("It did not open").to_string(),
+            theme.danger,
+            None,
+        ),
+        ProjectActivity::Running => ("Editor running".to_string(), theme.muted_foreground, None),
+    };
+    let percent = bar.flatten().map(|f| format!("{}%", (f * 100.0) as u32));
+    Some(
+        v_flex()
+            .w_full()
+            .gap_1()
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(color)
+                    .child(div().flex_1().min_w_0().truncate().child(text))
+                    .children(percent.map(|percent| div().flex_shrink_0().child(percent))),
+            )
+            .children(bar.map(|fraction| {
+                div()
+                    .w_full()
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(theme.border)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(theme.primary)
+                            .w(relative(fraction.unwrap_or(0.0))),
+                    )
+            }))
+            .into_any_element(),
+    )
+}
+
 fn render_continue_card(
     project: &RecentProject,
+    activity: Option<&ProjectActivity>,
     cx: &mut Context<EntryScreen>,
 ) -> impl IntoElement {
+    let menu = project_menu(cx.entity().downgrade(), project.path.clone());
     let theme = cx.theme();
     let path_open = project.path.clone();
     let path_git = project.path.clone();
+    let (play_icon, play_label) = play_button(activity);
 
     h_flex()
+        .id("continue-card")
         .w_full()
-        .mb_5()
         .p_4()
         .gap_3()
         .items_center()
@@ -333,14 +405,15 @@ fn render_continue_card(
         )
         .child(
             Button::new("continue-open")
-                .icon(IconName::Play)
-                .label("Open project")
+                .icon(play_icon)
+                .label(play_label)
                 .primary()
                 .compact()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.launch_project(PathBuf::from(&path_open), cx);
+                    this.open_or_stop_project(PathBuf::from(&path_open), cx);
                 })),
         )
+        .context_menu(menu)
 }
 
 /// The right-click menu shared by project rows and cards.
@@ -364,6 +437,16 @@ fn project_menu(
                 this.open_project_settings(PathBuf::from(&p), cx)
             });
         });
+        let (w, p) = (weak.clone(), m_path.clone());
+        menu = menu.menu_handler_with_icon(
+            "Switch Engine Version…",
+            IconName::Refresh,
+            move |_, cx| {
+                let _ = w.update(cx, |this, cx| {
+                    this.request_engine_switch(PathBuf::from(&p), cx)
+                });
+            },
+        );
         menu = menu.separator();
         let (w, p) = (weak.clone(), m_path.clone());
         menu = menu.menu_handler_with_icon("Move…", IconName::Folder, move |_, cx| {
@@ -420,6 +503,8 @@ fn render_project_row(
         render_git_status(status, path.clone(), screen, cx).into_any_element()
     });
     let formatted_time = format_timestamp(project.last_opened.as_deref().unwrap_or(""));
+    let activity = screen.project_activity(Path::new(&path), cx);
+    let (play_icon, play_label) = play_button(activity.as_ref());
     let menu = project_menu(cx.entity().downgrade(), path.clone());
     let theme = cx.theme();
     let path_open = path.clone();
@@ -428,27 +513,10 @@ fn render_project_row(
     let path_settings = path.clone();
     let path_remove = path.clone();
 
-    h_flex()
-        .id(SharedString::from(format!("project-row-{}", path)))
+    let columns = h_flex()
         .w_full()
-        .px_3()
-        .py_2()
         .gap_3()
         .items_center()
-        .rounded_lg()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.secondary.opacity(0.08))
-        .cursor_pointer()
-        .hover(|this| {
-            this.bg(theme.secondary.opacity(0.15))
-                .border_color(theme.accent.opacity(0.4))
-        })
-        .on_click(cx.listener(move |this, _, window, cx| {
-            if !window.default_prevented() {
-                this.launch_project(PathBuf::from(&path_open), cx);
-            }
-        }))
         .child(
             div()
                 .flex_shrink_0()
@@ -493,6 +561,7 @@ fn render_project_row(
                 ),
         )
         // Engine: the version the project asks for, or a prompt to install it.
+        // A source build is not installed but added on the versions screen.
         .child(
             h_flex()
                 .flex_shrink_0()
@@ -500,6 +569,18 @@ fn render_project_row(
                 .gap_2()
                 .items_center()
                 .map(|this| match (missing_engine, required) {
+                    (Some(missing), _) if is_src_version(&missing) => this
+                        .child(
+                            Icon::new(IconName::WarningTriangle)
+                                .size(px(14.))
+                                .text_color(theme.warning),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.warning)
+                                .child("Source build not set up"),
+                        ),
                     (Some(missing), _) => {
                         let p = path.clone();
                         let label = format!("Install {}", missing);
@@ -524,7 +605,7 @@ fn render_project_row(
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .truncate()
-                            .child(format!("Engine {}", version)),
+                            .child(format!("Engine {}", version_label(&version))),
                     ),
                     (None, None) => this,
                 }),
@@ -553,12 +634,12 @@ fn render_project_row(
                 .capture_any_mouse_up(|_, window, _| window.prevent_default())
                 .child(
                     Button::new(SharedString::from(format!("row-open-{}", path)))
-                        .icon(IconName::Play)
+                        .icon(play_icon)
                         .compact()
                         .ghost()
-                        .tooltip("Open")
+                        .tooltip(play_label)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.launch_project(PathBuf::from(&path_launch), cx);
+                            this.open_or_stop_project(PathBuf::from(&path_launch), cx);
                         })),
                 )
                 .child(
@@ -591,7 +672,30 @@ fn render_project_row(
                             this.remove_recent_project(&path_remove, cx);
                         })),
                 ),
-        )
+        );
+
+    v_flex()
+        .id(SharedString::from(format!("project-row-{}", project.path)))
+        .w_full()
+        .px_3()
+        .py_2()
+        .gap_2()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.secondary.opacity(0.08))
+        .cursor_pointer()
+        .hover(|this| {
+            this.bg(theme.secondary.opacity(0.15))
+                .border_color(theme.accent.opacity(0.4))
+        })
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if !window.default_prevented() {
+                this.launch_project(PathBuf::from(&path_open), cx);
+            }
+        }))
+        .child(columns)
+        .children(render_activity(activity.as_ref(), cx.theme()))
         .context_menu(menu)
 }
 
@@ -632,6 +736,8 @@ fn render_project_card(
     let missing_engine = screen.missing_engine_for_project(Path::new(&path));
 
     let menu = project_menu(cx.entity().downgrade(), path.clone());
+    let activity = screen.project_activity(Path::new(&path), cx);
+    let path_stop = path.clone();
 
     let card = v_flex()
         .id(SharedString::from(format!("project-card-{}", path)))
@@ -751,6 +857,7 @@ fn render_project_card(
                 .when_some(missing_engine, |this, required| {
                     let p = path.clone();
                     let req = required.clone();
+                    let is_src = is_src_version(&required);
                     this.child(
                         h_flex()
                             .w_full()
@@ -770,10 +877,18 @@ fn render_project_card(
                                     .text_xs()
                                     .text_color(theme.warning)
                                     .flex_1()
-                                    .child(format!("Engine {} needed", required)),
+                                    .child(if is_src {
+                                        "Add a source build in Engine Versions".to_string()
+                                    } else {
+                                        format!("Engine {} needed", required)
+                                    }),
                             )
-                            .child(
-                                Button::new(SharedString::from(format!("install-engine-{}", p)))
+                            .when(!is_src, |this| {
+                                this.child(
+                                    Button::new(SharedString::from(format!(
+                                        "install-engine-{}",
+                                        p
+                                    )))
                                     .label("Install")
                                     .compact()
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -783,9 +898,33 @@ fn render_project_card(
                                             cx,
                                         );
                                     })),
-                            ),
+                                )
+                            }),
                     )
                 })
+                .children(render_activity(activity.as_ref(), theme))
+                // A card opens on a click: it has no Play button to turn into this one.
+                .when(
+                    matches!(activity, Some(ProjectActivity::Building { .. })),
+                    |this| {
+                        this.child(
+                            h_flex()
+                                .capture_any_mouse_up(|_, window, _| window.prevent_default())
+                                .child(
+                                    Button::new(SharedString::from(format!("stop-{}", path)))
+                                        .icon(IconName::Square)
+                                        .label("Stop build")
+                                        .compact()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_or_stop_project(
+                                                PathBuf::from(&path_stop),
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                        )
+                    },
+                )
                 .child(
                     h_flex()
                         .gap_2()
