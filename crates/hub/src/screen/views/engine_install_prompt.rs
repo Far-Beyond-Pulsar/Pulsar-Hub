@@ -9,7 +9,7 @@ use crate::component::render_modal;
 use crate::core::types::EnginePrompt;
 use crate::screen::EntryScreen;
 use crate::service::engine_switch::{self, EngineChoice};
-use crate::service::installer_service::is_src_version;
+use crate::service::installer_service::{is_nightly, is_src_version, unavailable_nightly};
 
 pub fn render_engine_install_prompt(
     screen: &mut EntryScreen,
@@ -63,6 +63,13 @@ fn render_required(
     let theme = cx.theme();
     let name = &prompt.project_name;
     let needs_src = !prompt.switching && is_src_version(&prompt.required);
+    let versions = &screen.state.versions;
+    let unavailable = (!prompt.switching)
+        .then(|| unavailable_nightly(&versions.channel_sources, &prompt.required))
+        .flatten();
+    // Until the releases are read, whether a nightly can be installed is not known.
+    let checking = fetching && is_nightly(&prompt.required);
+    let installable = !needs_src && !prompt.switching && unavailable.is_none() && !checking;
     let (title, message, hint) = if prompt.switching {
         (
             div().child("Switch Engine Version").into_any_element(),
@@ -79,6 +86,12 @@ fn render_required(
             format!("“{name}” uses a source build of the engine, and none is set up."),
             "Add your Pulsar-Native checkout with “Add src” in Engine Versions.",
         )
+    } else if let Some(reason) = unavailable {
+        (
+            warning_title("Engine No Longer Available", theme.warning).into_any_element(),
+            reason,
+            "Switch to another engine version to open the project.",
+        )
     } else {
         (
             warning_title("Engine Required", theme.warning).into_any_element(),
@@ -86,7 +99,11 @@ fn render_required(
                 "“{name}” requires engine “{}”, which isn’t installed.",
                 prompt.required
             ),
-            "Would you like to install it automatically?",
+            if checking {
+                "Checking that it can still be downloaded…"
+            } else {
+                "Would you like to install it automatically?"
+            },
         )
     };
 
@@ -134,7 +151,7 @@ fn render_required(
                                         })),
                                 )
                             })
-                            .when(!needs_src && !prompt.switching, |this| {
+                            .when(installable, |this| {
                                 this.child(
                                     Button::new("engine-prompt-install")
                                         .label("Install")

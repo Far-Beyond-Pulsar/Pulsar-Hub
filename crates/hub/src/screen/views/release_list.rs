@@ -90,13 +90,8 @@ fn bare_version(version: &str) -> &str {
     version.trim().trim_start_matches(['v', 'V'])
 }
 
-fn channel_of(release: &GitHubRelease, from_nightly: bool) -> ReleaseChannel {
-    if from_nightly
-        || release
-            .tag_name
-            .to_ascii_lowercase()
-            .starts_with("nightly-")
-    {
+fn channel_of(release: &GitHubRelease) -> ReleaseChannel {
+    if installer_service::is_nightly(&release.tag_name) {
         ReleaseChannel::Nightly
     } else if ReleaseChannel::Stable.includes(release) {
         ReleaseChannel::Stable
@@ -166,12 +161,6 @@ impl ReleaseListView {
             .iter()
             .map(|v| bare_version(&v.metadata.version).to_string())
             .collect();
-        let nightly: HashSet<&str> = versions
-            .channel_sources
-            .iter()
-            .filter(|source| source.repo == ReleaseChannel::Nightly.repo())
-            .flat_map(|source| source.fetched.iter().map(|r| r.tag_name.as_str()))
-            .collect();
         let downloads: &[DownloadItem] = &self.downloads.read(cx).items;
 
         versions
@@ -185,7 +174,7 @@ impl ReleaseListView {
                 let download = downloads.iter().find(|d| d.id == id).map(|d| &d.status);
                 Row {
                     name: release.name.trim().to_string(),
-                    channel: channel_of(release, nightly.contains(tag.as_str())),
+                    channel: channel_of(release),
                     prerelease: release.prerelease,
                     date: release_date(&release.published_at),
                     size: asset.map(|a| a.size).filter(|size| *size > 0),
@@ -842,19 +831,9 @@ mod tests {
 
     #[test]
     fn channels_and_dates_come_from_the_release() {
-        assert_eq!(
-            channel_of(&release("v1.2.0"), false),
-            ReleaseChannel::Stable
-        );
-        assert_eq!(channel_of(&release("v0.3.0"), false), ReleaseChannel::Alpha);
-        assert_eq!(
-            channel_of(&release("v2.0.0"), true),
-            ReleaseChannel::Nightly
-        );
-        assert_eq!(
-            channel_of(&release("nightly-abc"), false),
-            ReleaseChannel::Nightly
-        );
+        assert_eq!(channel_of(&release("v1.2.0")), ReleaseChannel::Stable);
+        assert_eq!(channel_of(&release("v0.3.0")), ReleaseChannel::Alpha);
+        assert_eq!(channel_of(&release("nightly-abc")), ReleaseChannel::Nightly);
         assert_eq!(
             release_date("2026-12-03T09:58:47Z").as_deref(),
             Some("Dec 3, 2026")

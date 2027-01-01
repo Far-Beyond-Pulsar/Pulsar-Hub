@@ -2,7 +2,7 @@
 //! libraries it loads and a `manifest.json` naming its entry point and every file with its hash
 //! (Pulsar-Native, `.agents/CI.md`, "Release packages").
 //!
-//! Older releases (a single executable, a Nightly zip, a macOS `.app.zip` without a manifest)
+//! Older releases (a single executable, a macOS `.app.zip` without a manifest)
 //! have no manifest and install as they always did.
 
 use serde::Deserialize;

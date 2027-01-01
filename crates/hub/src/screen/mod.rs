@@ -2773,6 +2773,7 @@ impl EntryScreen {
                     this.rebuild_available_releases();
                     this.recompute_has_more();
                     this.try_install_pending_engine(cx);
+                    this.load_past_hidden_releases(cx);
                     cx.notify();
                 });
             });
@@ -2855,6 +2856,8 @@ impl EntryScreen {
                     }
                     this.rebuild_available_releases();
                     this.recompute_has_more();
+                    this.try_install_pending_engine(cx);
+                    this.load_past_hidden_releases(cx);
                     cx.notify();
                 });
             });
@@ -2950,13 +2953,34 @@ impl EntryScreen {
                         }
                         this.rebuild_available_releases();
                         this.recompute_has_more();
+                        this.load_past_hidden_releases(cx);
                         cx.notify();
                     });
                 });
             })
             .detach();
+        } else {
+            self.load_past_hidden_releases(cx);
         }
         cx.notify();
+    }
+
+    /// Load the next page while everything loaded so far is of channels that are turned off:
+    /// an empty list has no end to scroll to, which is what loads more otherwise.
+    fn load_past_hidden_releases(&mut self, cx: &mut Context<Self>) {
+        let needed = self.needed_repos();
+        let failed = self
+            .state
+            .versions
+            .channel_sources
+            .iter()
+            .any(|s| needed.contains(&s.repo) && s.error.is_some());
+        if self.state.versions.available_releases.is_empty()
+            && self.state.versions.has_more
+            && !failed
+        {
+            self.load_more_releases(cx);
+        }
     }
 
     /// The engine version a project requires, if its `Pulsar.toml` declares one.
@@ -3015,6 +3039,10 @@ impl EntryScreen {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| project_path.to_string_lossy().to_string());
+        // The prompt says whether a nightly can still be downloaded.
+        if crate::service::installer_service::is_nightly(&required) {
+            self.load_engine_choices(cx);
+        }
         self.state.ui.engine_prompt = Some(crate::core::types::EnginePrompt {
             project_name,
             project_path: project_path.to_string_lossy().to_string(),
@@ -3110,7 +3138,7 @@ impl EntryScreen {
         };
         let required = prompt.required.clone();
         // If the project pins a nightly, make sure the nightly channel is enabled.
-        if required.to_lowercase().starts_with("nightly-")
+        if crate::service::installer_service::is_nightly(&required)
             && !self
                 .state
                 .versions
