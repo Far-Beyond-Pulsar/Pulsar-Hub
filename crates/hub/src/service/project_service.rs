@@ -59,17 +59,25 @@ impl ProjectService {
         path.join("Pulsar.toml").exists()
     }
 
-    /// Create a clean Pulsar.toml for a project. It names no engine version,
-    /// so the project opens with the newest engine installed.
-    pub fn write_pulsar_toml(path: &Path, name: &str) -> Result<(), std::io::Error> {
-        // `toml::Value` quotes and escapes the name.
-        let content = format!(
+    /// Create a clean Pulsar.toml for a project. `engine_version` is the oldest
+    /// engine that may open it; without one, the newest installed engine does.
+    pub fn write_pulsar_toml(
+        path: &Path,
+        name: &str,
+        engine_version: Option<&str>,
+    ) -> Result<(), std::io::Error> {
+        // `toml::Value` quotes and escapes the strings.
+        let mut content = format!(
             r#"[project]
 name = {}
 version = "0.1.0"
 "#,
             toml::Value::String(name.to_string())
         );
+        if let Some(version) = engine_version {
+            let version = toml::Value::String(version.to_string());
+            content.push_str(&format!("engine_version = {version}\n"));
+        }
         std::fs::write(path.join("Pulsar.toml"), content)
     }
 
@@ -122,12 +130,17 @@ version = "0.1.0"
     }
 
     /// Create a new project folder with its manifest, directories and repository.
-    pub fn create_project(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    pub fn create_project(
+        parent: &Path,
+        name: &str,
+        engine_version: Option<&str>,
+    ) -> Result<PathBuf, String> {
         let path = Self::check_new_project(parent, name)?;
         let failed = |what: &str, e: &dyn std::fmt::Display| format!("Could not {what}: {e}");
         std::fs::create_dir_all(&path).map_err(|e| failed("create the project folder", &e))?;
         Self::create_project_dirs(&path).map_err(|e| failed("create the project folders", &e))?;
-        Self::write_pulsar_toml(&path, name).map_err(|e| failed("write Pulsar.toml", &e))?;
+        Self::write_pulsar_toml(&path, name, engine_version)
+            .map_err(|e| failed("write Pulsar.toml", &e))?;
         Self::init_repository(&path).map_err(|e| failed("initialize Git", &e))?;
         Ok(path)
     }
@@ -206,13 +219,23 @@ mod tests {
     #[test]
     fn creates_a_project_whose_manifest_keeps_the_name() {
         let parent = tempfile::tempdir().unwrap();
-        let path = ProjectService::create_project(parent.path(), "My Game 'two'").unwrap();
+        let path = ProjectService::create_project(parent.path(), "My Game 'two'", None).unwrap();
         let manifest = std::fs::read_to_string(path.join("Pulsar.toml")).unwrap();
         let parsed: toml::Value = toml::from_str(&manifest).unwrap();
         assert_eq!(parsed["project"]["name"].as_str(), Some("My Game 'two'"));
         assert!(path.join("assets").is_dir() && path.join(".git").is_dir());
         assert!(path.join("scene").is_dir());
         assert_eq!(ProjectService::project_engine_version(&path), None);
+    }
+
+    #[test]
+    fn a_new_project_records_its_engine_version() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = ProjectService::create_project(parent.path(), "game", Some("0.3.3")).unwrap();
+        assert_eq!(
+            ProjectService::project_engine_version(&path).as_deref(),
+            Some("0.3.3")
+        );
     }
 
     #[test]
@@ -234,7 +257,7 @@ mod tests {
         let existing = parent.path().join("game");
         std::fs::create_dir(&existing).unwrap();
         std::fs::write(existing.join("Pulsar.toml"), "mine").unwrap();
-        assert!(ProjectService::create_project(parent.path(), "game").is_err());
+        assert!(ProjectService::create_project(parent.path(), "game", None).is_err());
         let kept = std::fs::read_to_string(existing.join("Pulsar.toml")).unwrap();
         assert_eq!(kept, "mine");
     }
@@ -243,7 +266,18 @@ mod tests {
     fn rejects_names_that_escape_or_break_the_folder() {
         let parent = tempfile::tempdir().unwrap();
         for name in [
-            "", "  ", ".", "..", "../x", r"..\x", "a/b", "c:", "say \"hi\"", "end.", " pad", "CON",
+            "",
+            "  ",
+            ".",
+            "..",
+            "../x",
+            r"..\x",
+            "a/b",
+            "c:",
+            "say \"hi\"",
+            "end.",
+            " pad",
+            "CON",
             "com1.txt",
         ] {
             assert!(
