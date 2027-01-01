@@ -328,9 +328,10 @@ fn swap_in(staging: &Path, dest: &Path) -> Result<(), String> {
     }
     let old = sibling(dest, ".old-")?;
     remove_leftover(&old)?;
-    std::fs::rename(dest, &old).map_err(|e| {
-        format!("Could not replace the installed engine. Close it and try again: {e}")
-    })?;
+    let refused =
+        |e: String| format!("Could not replace the installed engine. Close it and try again: {e}");
+    super::installer_service::check_not_in_use(dest).map_err(refused)?;
+    std::fs::rename(dest, &old).map_err(|e| refused(e.to_string()))?;
     if let Err(e) = std::fs::rename(staging, dest) {
         let _ = std::fs::rename(&old, dest);
         return Err(format!("Could not install: {e}"));

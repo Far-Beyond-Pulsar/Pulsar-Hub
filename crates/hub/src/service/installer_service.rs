@@ -720,11 +720,23 @@ impl Default for DownloadProgress {
 }
 
 /// Delete the engine installed at `dir`. Refuses while one of `projects` is stored inside it,
-/// because deleting the engine would delete the project with it. The folder is moved aside
-/// first: a file in use then fails the whole removal instead of leaving half an engine behind.
+/// because deleting the engine would delete the project with it, and while one of its files is
+/// in use. The folder is moved aside first, so that a removal which stops half way never lists
+/// as an engine; removing it again, or the next start, deletes what is left.
 pub fn remove_version(dir: &Path, projects: &[PathBuf]) -> Result<(), String> {
+    let name = dir.file_name().ok_or("Cannot remove a filesystem root")?;
+    let mut aside = std::ffi::OsString::from(REMOVING_PREFIX);
+    aside.push(name);
+    let aside = dir.with_file_name(aside);
+    let delete_aside = || {
+        if !aside.exists() {
+            return Ok(());
+        }
+        std::fs::remove_dir_all(&aside)
+            .map_err(|e| format!("Could not delete {}: {e}", aside.display()))
+    };
     if !dir.exists() {
-        return Ok(());
+        return delete_aside();
     }
     let engine = canonical_or_same(dir);
     if let Some(project) = projects
@@ -736,16 +748,76 @@ pub fn remove_version(dir: &Path, projects: &[PathBuf]) -> Result<(), String> {
             project.display()
         ));
     }
-    let name = dir.file_name().ok_or("Cannot remove a filesystem root")?;
-    let mut aside = std::ffi::OsString::from(".removing-");
-    aside.push(name);
-    let aside = dir.with_file_name(aside);
-    if aside.exists() {
-        std::fs::remove_dir_all(&aside).map_err(|e| e.to_string())?;
+    let refused = |e: String| format!("Could not remove the engine. Close it and try again: {e}");
+    check_not_in_use(dir).map_err(refused)?;
+    delete_aside()?;
+    std::fs::rename(dir, &aside).map_err(|e| refused(e.to_string()))?;
+    delete_aside()
+}
+
+const REMOVING_PREFIX: &str = ".removing-";
+
+/// Delete what an earlier removal in `roots` could not.
+pub fn finish_removals(roots: &[PathBuf]) {
+    let leftovers = roots
+        .iter()
+        .filter_map(|root| std::fs::read_dir(root).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(REMOVING_PREFIX)
+        });
+    for leftover in leftovers {
+        if let Err(e) = std::fs::remove_dir_all(leftover.path()) {
+            tracing::warn!("Could not delete {}: {e}", leftover.path().display());
+        }
     }
-    std::fs::rename(dir, &aside)
-        .map_err(|e| format!("Could not remove the engine. Close it and try again: {e}"))?;
-    std::fs::remove_dir_all(&aside).map_err(|e| e.to_string())
+}
+
+/// Fail if a file under `dir` is in use. Windows lets a folder be renamed while a program in it
+/// is running, and then deletes everything but that program, so this is checked beforehand.
+#[cfg(windows)]
+pub(crate) fn check_not_in_use(dir: &Path) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_WRITE_DATA: u32 = 0x2;
+    const DELETE: u32 = 0x0001_0000;
+
+    let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    for entry in std::fs::read_dir(dir).map_err(|e| failed(dir, e))? {
+        let entry = entry.map_err(|e| failed(dir, e))?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|e| failed(&path, e))?;
+        if kind.is_dir() {
+            check_not_in_use(&path)?;
+        } else if kind.is_file() {
+            // A running program cannot be opened for writing. A read-only file cannot either.
+            let read_only = entry
+                .metadata()
+                .map_err(|e| failed(&path, e))?
+                .permissions()
+                .readonly();
+            let access = if read_only {
+                DELETE
+            } else {
+                DELETE | FILE_WRITE_DATA
+            };
+            std::fs::OpenOptions::new()
+                .access_mode(access)
+                .open(&path)
+                .map_err(|e| failed(&path, e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Other systems delete a running program along with its folder.
+#[cfg(not(windows))]
+pub(crate) fn check_not_in_use(_dir: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 pub fn open_install_dir(dir: &Path) {
@@ -2399,6 +2471,43 @@ mod user_data_tests {
         std::fs::write(dir.path().join("backups/game.zip"), "backup").unwrap();
         std::fs::write(dir.path().join("settings.json"), "preferences").unwrap();
         dir
+    }
+
+    #[test]
+    fn a_removal_that_stopped_half_way_can_be_finished() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = root.path().join("0.3.0");
+        let aside = root.path().join(".removing-0.3.0");
+
+        std::fs::create_dir_all(&aside).unwrap();
+        remove_version(&engine, &[]).unwrap();
+        assert!(!aside.exists());
+
+        std::fs::create_dir_all(&aside).unwrap();
+        std::fs::create_dir_all(&engine).unwrap();
+        finish_removals(&[root.path().to_path_buf()]);
+        assert!(!aside.exists());
+        assert!(engine.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_engine_with_a_file_in_use_is_left_whole() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let engine = root.path().join("0.3.0");
+        std::fs::create_dir_all(&engine).unwrap();
+        std::fs::write(engine.join("a.txt"), "a").unwrap();
+        std::fs::write(engine.join("running.dll"), "b").unwrap();
+        // Shared with nobody, so it cannot be opened, as a running program cannot.
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(engine.join("running.dll"))
+            .unwrap();
+
+        remove_version(&engine, &[]).unwrap_err();
+        assert!(engine.join("a.txt").exists());
     }
 
     #[test]

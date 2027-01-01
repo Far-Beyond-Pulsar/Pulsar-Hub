@@ -486,6 +486,10 @@ impl AppState {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
+        std::thread::spawn(|| {
+            use crate::service::installer_service as installer;
+            installer::finish_removals(&installer::platform_search_roots());
+        });
         let installed_versions = crate::service::installer_service::installed_versions_with_src(
             src_engine_path.as_deref(),
         );
