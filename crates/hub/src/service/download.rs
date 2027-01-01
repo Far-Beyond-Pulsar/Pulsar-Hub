@@ -141,11 +141,35 @@ fn send(
     if offset > 0 {
         request = request.header(reqwest::header::RANGE, format!("bytes={}-", offset));
     }
-    request
-        .send()
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())
+    let response = request.send().map_err(|e| describe_error(&e))?;
+    if !response.status().is_success() {
+        return Err(describe_status(response.status()));
+    }
+    Ok(response)
+}
+
+/// What to tell the user when a request got no answer: the likely cause and what to do, then
+/// the underlying error.
+pub fn describe_error(error: &reqwest::Error) -> String {
+    let advice = if error.is_timeout() {
+        "The server did not answer in time. Check your internet connection and try again."
+    } else if error.is_connect() {
+        "Could not reach the download server. Check your internet connection, proxy or firewall."
+    } else {
+        "The request failed."
+    };
+    format!("{advice} ({error})")
+}
+
+/// What to tell the user when the server answered with an error status.
+pub fn describe_status(status: reqwest::StatusCode) -> String {
+    let advice = match status.as_u16() {
+        403 | 429 => "GitHub is limiting requests from this network. Try again in an hour.",
+        404 => "This download is no longer available.",
+        500..=599 => "The download server has a problem. Try again later.",
+        _ => "The download server refused the request.",
+    };
+    format!("{advice} (HTTP {status})")
 }
 
 /// Sibling staging path (`<name>.part`) used while the download is in flight.

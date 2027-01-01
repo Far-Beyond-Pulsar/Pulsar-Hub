@@ -6,14 +6,14 @@ A modern, cross-platform hub — in the spirit of Unity Hub or the Unreal Projec
 
 ## WIP, Contribs welcome as platform support for the engine improves
 
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/14231233-16c8-4bf3-8586-afabb0592eee" />
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/85458d9a-0465-48ee-8604-87785e1a3f3d" />
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/8bc63625-0f97-4e74-8cd4-306aba1878e9" />
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/f3cd8a4d-d01a-4297-a147-d1597e1e9fa0" />
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/ed6e8a1e-d825-4481-bbee-1661fdb31ea5" />
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/d76d207f-c936-4dda-9985-d49f0f9ffdcb" />
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/c5f779e3-4d80-45f1-ae22-10941f32f62a" />
-<img width="1300" height="800" alt="image" src="https://github.com/user-attachments/assets/1644acca-cb28-4157-bf3f-80d8d4085646" />
+<img width="1300" height="800" alt="Home: news, the project to continue and the project list" src="assets/images/screenshots/home.png" />
+<img width="1300" height="800" alt="Templates gallery" src="assets/images/screenshots/templates.png" />
+<img width="1300" height="800" alt="Engine Versions: installed engines and the releases available to install" src="assets/images/screenshots/versions.png" />
+<img width="1300" height="800" alt="Release notes opened under a release" src="assets/images/screenshots/release-notes.png" />
+<img width="1300" height="800" alt="Cloud Projects" src="assets/images/screenshots/cloud-projects.png" />
+<img width="1300" height="800" alt="Storage: disk use of each project" src="assets/images/screenshots/storage.png" />
+<img width="1300" height="800" alt="Friends" src="assets/images/screenshots/friends.png" />
+<img width="1300" height="800" alt="First-run setup: installing an engine" src="assets/images/screenshots/setup.png" />
 
 ---
 
@@ -28,7 +28,7 @@ The Pulsar editor no longer embeds a project browser or launcher. **The engine b
 ## What the Hub does
 
 ### Projects
-- **Recent Projects** grid with thumbnails, live search/filter, and right-click actions.
+- **Recent Projects** grid with thumbnails, live search/filter, and right-click actions, including **Switch Engine Version** (installed engines, your source build, or a release to download).
 - **New Project** wizard that scaffolds the directory layout, writes `Pulsar.toml`, and `git init`s the repo.
 - **Templates** gallery — clone a starter project straight from GitHub.
 - **Clone from Git** — clone any repository and register it as a project, with an upstream-remote prompt for forks.
@@ -36,7 +36,7 @@ The Pulsar editor no longer embeds a project browser or launcher. **The engine b
 ### Engine version management
 - Browse official releases by channel (**Stable / Nightly**, multiple source repos), read release notes, install/uninstall any version side-by-side.
 - Installs land in `%LOCALAPPDATA%\Programs\Pulsar\<version>` on Windows, `/Applications/Pulsar` on macOS, `~/.local/share/pulsar/<version>` on Linux.
-- **Source builds**: point the Hub at a local checkout of Pulsar-Native (the special `src` version) and it will run `cargo build --release` with a live progress overlay, then launch the result.
+- **Source builds**: point the Hub at a local checkout of Pulsar-Native (the special `src` version) and it builds the editor with every plugin linked in, as the engine's `just run-linked` does (`just` itself is not needed), shows the progress on the project and in the Downloads panel, where the build can also be stopped, then launches the result from the checkout.
 - Per-project auto-install: opening a project pinned to an engine you don't have prompts to fetch it automatically.
 
 ### Launching projects

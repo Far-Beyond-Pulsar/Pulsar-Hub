@@ -31,6 +31,7 @@ pulsar_auth      = { git = "https://github.com/Far-Beyond-Pulsar/Pulsar-Native",
 engine_state     = { git = "https://github.com/Far-Beyond-Pulsar/Pulsar-Native", rev = "cc60bdbe1f2d6d984e7b3d8f2d63c8614dd69522" }
 engine_fs        = { git = "https://github.com/Far-Beyond-Pulsar/Pulsar-Native", rev = "cc60bdbe1f2d6d984e7b3d8f2d63c8614dd69522", default-features = false }
 window_manager   = { git = "https://github.com/Far-Beyond-Pulsar/Pulsar-Native", rev = "cc60bdbe1f2d6d984e7b3d8f2d63c8614dd69522" }
+pulsar_settings  = { git = "https://github.com/Far-Beyond-Pulsar/Pulsar-Native", rev = "cc60bdbe1f2d6d984e7b3d8f2d63c8614dd69522" }
 ui_shell         = { git = "https://github.com/Far-Beyond-Pulsar/Pulsar-Native", rev = "cc60bdbe1f2d6d984e7b3d8f2d63c8614dd69522" }
 pulsar_install_layout = { git = "https://github.com/Far-Beyond-Pulsar/Pulsar-Native", rev = "cc60bdbe1f2d6d984e7b3d8f2d63c8614dd69522" }
 pulsar_studio_client = { git = "https://github.com/Far-Beyond-Pulsar/Pulsar-Native", rev = "cc60bdbe1f2d6d984e7b3d8f2d63c8614dd69522" }

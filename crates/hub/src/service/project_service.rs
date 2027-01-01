@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+use crate::service::installer_service::is_src_version;
+
 /// A single recent project entry
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecentProject {
@@ -166,6 +168,7 @@ version = "0.1.0"
 
     /// The engine version a project requires, from its `Pulsar.toml`
     /// `[project].engine_version` key (e.g. `">0.1.0"` or a `nightly-…` tag).
+    /// A source build is always returned as `src`, however the file spells it.
     pub fn project_engine_version(project_path: &Path) -> Option<String> {
         let config_path = project_path.join("Pulsar.toml");
         if !config_path.exists() {
@@ -180,6 +183,7 @@ version = "0.1.0"
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
+            .map(|s| if is_src_version(&s) { "src".to_string() } else { s })
     }
 
     /// Read tool preferences from Pulsar.toml
@@ -232,6 +236,19 @@ mod tests {
             ProjectService::project_engine_version(&path).as_deref(),
             Some("0.3.3")
         );
+    }
+
+    #[test]
+    fn a_source_build_is_read_under_either_name() {
+        let project = tempfile::tempdir().unwrap();
+        for (written, read) in [("vsrc", "src"), ("src", "src"), ("0.3.0", "0.3.0")] {
+            let manifest = format!("[project]\nengine_version = \"{written}\"\n");
+            std::fs::write(project.path().join("Pulsar.toml"), manifest).unwrap();
+            assert_eq!(
+                ProjectService::project_engine_version(project.path()).as_deref(),
+                Some(read)
+            );
+        }
     }
 
     #[test]
