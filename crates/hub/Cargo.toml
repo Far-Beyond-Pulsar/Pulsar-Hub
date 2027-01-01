@@ -63,6 +63,11 @@ tar.workspace = true
 zip = "2.2"
 sha2 = "0.10"
 hex = "0.4"
+# Checking the Sigstore signature on engine releases (service/release_signature.rs).
+base64 = "0.22"
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+p384 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+x509-cert = { version = "0.2", features = ["pem"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

@@ -354,6 +354,12 @@ fn scan_roots(roots: &[PathBuf]) -> Vec<InstalledVersion> {
         for entry in WalkDir::new(root)
             .max_depth(2)
             .into_iter()
+            // Hidden folders hold installs that are not finished, or being removed.
+            .filter_entry(|e| {
+                e.depth() == 0
+                    || !e.file_type().is_dir()
+                    || !e.file_name().to_string_lossy().starts_with('.')
+            })
             .filter_map(|e| e.ok())
         {
             if !entry.file_type().is_file() {
@@ -384,11 +390,12 @@ fn scan_roots(roots: &[PathBuf]) -> Vec<InstalledVersion> {
     results
 }
 
-pub fn write_metadata(dir: &Path, version: &str) -> std::io::Result<()> {
+/// Write the metadata of the engine in `dir`, which will live at `install_path`.
+pub fn write_metadata_for(dir: &Path, install_path: &Path, version: &str) -> std::io::Result<()> {
     let metadata = PulsarInstallMetadata {
         version: version.to_string(),
         install_date: chrono::Utc::now().to_rfc3339(),
-        install_path: dir.to_path_buf(),
+        install_path: install_path.to_path_buf(),
     };
     let json = serde_json::to_string_pretty(&metadata)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
@@ -504,7 +511,7 @@ fn try_load_from_dir(dir: &Path) -> Option<InstalledVersion> {
     })
 }
 
-fn looks_like_install_dir(dir: &Path) -> bool {
+pub(crate) fn looks_like_install_dir(dir: &Path) -> bool {
     dir.join("pulsar").is_file()
         || dir.join("pulsar.exe").is_file()
         || dir.join("pulsar_engine").is_file()
@@ -689,115 +696,6 @@ fn nightly_platform_token(os: &str, arch: &str) -> Option<String> {
     }
 }
 
-pub fn download_and_extract_blocking(
-    url: &str,
-    dest_dir: &Path,
-    version: &str,
-    progress_cb: impl Fn(f32),
-    expected_digest: Option<&str>,
-) -> Result<(), String> {
-    progress_cb(0.0);
-
-    let client = reqwest_client::apply_bundled_tls_blocking(reqwest::blocking::Client::builder())
-        .user_agent("Pulsar-Hub/1.0")
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
-
-    let url_path = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
-    let is_zip = url_path.ends_with(".zip");
-    let is_tar_gz = url_path.ends_with(".tar.gz");
-    let archive_path = if is_zip || is_tar_gz {
-        let name = url
-            .rsplit('/')
-            .next()
-            .filter(|n| !n.is_empty())
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| {
-                if is_zip {
-                    format!("pulsar-{}.zip", version)
-                } else {
-                    format!("pulsar-{}.tar.gz", version)
-                }
-            });
-        Some(dest_dir.parent().unwrap_or(dest_dir).join(name))
-    } else {
-        None
-    };
-
-    let report = |downloaded: u64, total: Option<u64>| {
-        if let Some(total) = total.filter(|t| *t > 0) {
-            progress_cb((downloaded as f32 / total as f32) * 80.0);
-        }
-    };
-    let options = crate::service::download::StreamOptions {
-        progress: &report,
-        cancelled: &|| false,
-        resume: true,
-    };
-
-    if let Some(archive_path) = &archive_path {
-        crate::service::download::stream_to_file(&client, url, archive_path, &options)?;
-        progress_cb(80.0);
-        if let Some(digest) = expected_digest {
-            if let Err(e) = verify_archive_digest(archive_path, digest) {
-                let _ = std::fs::remove_file(archive_path);
-                return Err(e);
-            }
-        } else {
-            tracing::warn!(
-                "No digest published for {}; skipping archive integrity check",
-                url
-            );
-        }
-        if is_zip {
-            extract_zip(archive_path, dest_dir).map_err(|e| e.to_string())?;
-        } else if is_tar_gz {
-            extract_tar_gz(archive_path, dest_dir).map_err(|e| e.to_string())?;
-        }
-        finish_archive(dest_dir, is_zip)?;
-        #[cfg(target_os = "macos")]
-        prepare_macos_engine_app(dest_dir, version).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(archive_path);
-        write_metadata(dest_dir, version).map_err(|e| e.to_string())?;
-    } else {
-        #[cfg(target_os = "macos")]
-        {
-            let binary_path = dest_dir.join("pulsar");
-            crate::service::download::stream_to_file(&client, url, &binary_path, &options)?;
-            if let Some(digest) = expected_digest {
-                verify_archive_digest(&binary_path, digest)?;
-            }
-            prepare_macos_engine_app(dest_dir, version).map_err(|e| e.to_string())?;
-            write_metadata(dest_dir, version).map_err(|e| e.to_string())?;
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let binary_name = if cfg!(windows) {
-                "pulsar.exe"
-            } else {
-                "pulsar"
-            };
-            let exe_path = dest_dir.join(binary_name);
-            crate::service::download::stream_to_file(&client, url, &exe_path, &options)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mut permissions = std::fs::metadata(&exe_path)
-                    .map_err(|e| e.to_string())?
-                    .permissions();
-                permissions.set_mode(permissions.mode() | 0o755);
-                std::fs::set_permissions(&exe_path, permissions).map_err(|e| e.to_string())?;
-            }
-            write_metadata(dest_dir, version).map_err(|e| e.to_string())?;
-        }
-    }
-
-    progress_cb(100.0);
-    Ok(())
-}
-
 // ── Download Progress ──────────────────────────────────────────────────────
 
 #[derive(Clone, Debug)]
@@ -821,384 +719,104 @@ impl Default for DownloadProgress {
     }
 }
 
-pub fn download_and_extract_with_progress(
-    url: &str,
-    dest_dir: &Path,
-    version: &str,
-    progress: Arc<Mutex<DownloadProgress>>,
-    expected_digest: Option<&str>,
-) {
-    let client =
-        match reqwest_client::apply_bundled_tls_blocking(reqwest::blocking::Client::builder())
-            .user_agent("Pulsar-Hub/1.0")
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                let mut p = progress.lock();
-                p.error = Some(e.to_string());
-                p.done = true;
-                return;
-            }
-        };
-
-    if let Err(e) = std::fs::create_dir_all(dest_dir) {
-        let mut p = progress.lock();
-        p.error = Some(e.to_string());
-        p.done = true;
-        return;
-    }
-
-    // Nightly assets are `.zip` archives — even on Windows, where `ext` is
-    // "exe" — so decide on the URL's extension before falling back to the
-    // raw-exe / tar.gz paths.
-    let url_path = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
-    let is_zip = url_path.ends_with(".zip");
-    let is_tar_gz = url_path.ends_with(".tar.gz");
-    let write_result = if is_zip {
-        let archive_name = url
-            .rsplit('/')
-            .next()
-            .filter(|n| !n.is_empty())
-            .unwrap_or(&format!("pulsar-{}.zip", version))
-            .to_string();
-        let archive_path = dest_dir.parent().unwrap_or(dest_dir).join(&archive_name);
-        let r = download_verified(&client, url, &archive_path, &progress, expected_digest);
-        if r.is_ok() {
-            {
-                let mut p = progress.lock();
-                p.speed_bps = 0;
-            }
-            if let Err(e) = extract_zip(&archive_path, dest_dir)
-                .and_then(|()| finish_archive(dest_dir, true))
-            {
-                let mut p = progress.lock();
-                p.error = Some(e);
-                p.done = true;
-                return;
-            }
-            let _ = std::fs::remove_file(&archive_path);
+/// Delete the engine installed at `dir`. Refuses while one of `projects` is stored inside it,
+/// because deleting the engine would delete the project with it, and while one of its files is
+/// in use. The folder is moved aside first, so that a removal which stops half way never lists
+/// as an engine; removing it again, or the next start, deletes what is left.
+pub fn remove_version(dir: &Path, projects: &[PathBuf]) -> Result<(), String> {
+    let name = dir.file_name().ok_or("Cannot remove a filesystem root")?;
+    let mut aside = std::ffi::OsString::from(REMOVING_PREFIX);
+    aside.push(name);
+    let aside = dir.with_file_name(aside);
+    let delete_aside = || {
+        if !aside.exists() {
+            return Ok(());
         }
-        r
-    } else if is_tar_gz {
-        let archive_name = url
-            .rsplit('/')
-            .next()
-            .filter(|n| !n.is_empty())
-            .unwrap_or(&format!("pulsar-{}.tar.gz", version))
-            .to_string();
-        let archive_path = dest_dir.parent().unwrap_or(dest_dir).join(&archive_name);
-        let r = download_verified(&client, url, &archive_path, &progress, expected_digest);
-        if r.is_ok() {
-            {
-                let mut p = progress.lock();
-                p.speed_bps = 0;
-            }
-            if let Err(e) = extract_tar_gz(&archive_path, dest_dir)
-                .and_then(|()| finish_archive(dest_dir, false))
-            {
-                let mut p = progress.lock();
-                p.error = Some(e);
-                p.done = true;
-                return;
-            }
-            let _ = std::fs::remove_file(&archive_path);
-        }
-        r
-    } else {
-        // Stable Linux releases publish a bare executable with no extension.
-        // Treat unknown extensions as raw engine binaries, not tarballs.
-        let binary_name = if cfg!(windows) {
-            "pulsar.exe"
-        } else {
-            "pulsar"
-        };
-        download_verified(&client, url, &dest_dir.join(binary_name), &progress, expected_digest)
+        std::fs::remove_dir_all(&aside)
+            .map_err(|e| format!("Could not delete {}: {e}", aside.display()))
     };
-
-    match write_result {
-        Ok(()) => {
-            #[cfg(target_os = "macos")]
-            if let Err(e) = prepare_macos_engine_app(dest_dir, version) {
-                let mut p = progress.lock();
-                p.error = Some(e.to_string());
-                p.done = true;
-                return;
-            }
-            let _ = write_metadata(dest_dir, version);
-            let mut p = progress.lock();
-            p.bytes_downloaded = p.total_bytes;
-            p.done = true;
-        }
-        Err(e) => {
-            let mut p = progress.lock();
-            p.error = Some(e);
-            p.done = true;
-        }
+    if !dir.exists() {
+        return delete_aside();
     }
-}
-
-/// [`download_asset_with_progress`], then the release's published digest.
-fn download_verified(
-    client: &reqwest::blocking::Client,
-    url: &str,
-    dest: &Path,
-    progress: &Arc<Mutex<DownloadProgress>>,
-    expected_digest: Option<&str>,
-) -> Result<(), String> {
-    download_asset_with_progress(client, url, dest, progress)?;
-    let Some(digest) = expected_digest else {
-        tracing::warn!("No digest published for {url}; skipping integrity check");
-        return Ok(());
-    };
-    verify_archive_digest(dest, digest).inspect_err(|_| {
-        let _ = std::fs::remove_file(dest);
-    })
-}
-
-/// After an archive is extracted: an engine package is checked against its manifest and keeps its
-/// own file names; an older zip gets its engine binary at the root under the canonical name. A
-/// package that fails its check is removed, so it is never listed as installed.
-fn finish_archive(dest: &Path, is_zip: bool) -> Result<(), String> {
-    let hoist = is_zip && cfg!(not(target_os = "macos"));
-    if hoist {
-        flatten_archive_root(dest);
-    }
-    match super::engine_package::verify(dest) {
-        Ok(true) => {
-            // Left by an older install of this version, and preferred at launch.
-            let _ = std::fs::remove_file(dest.join(if cfg!(windows) {
-                "pulsar.exe"
-            } else {
-                "pulsar"
-            }));
-            Ok(())
-        }
-        Ok(false) => {
-            if hoist {
-                place_engine_binary_at_root(dest);
-            }
-            Ok(())
-        }
-        Err(error) => {
-            let _ = std::fs::remove_dir_all(dest);
-            Err(error)
-        }
-    }
-}
-
-/// Many archives (e.g. Nightly zips) wrap everything in a single top-level
-/// folder. If `dest` contains exactly one directory and no root files, hoist
-/// that folder's contents up into `dest` so the engine binary ends up at the
-/// install root.
-fn flatten_archive_root(dest: &Path) {
-    let mut root_files = 0;
-    let mut subdirs: Vec<PathBuf> = Vec::new();
-    let dirs = std::fs::read_dir(dest);
-    if let Ok(entries) = dirs {
-        for entry in entries.filter_map(|e| e.ok()) {
-            let kind = entry.file_type().ok();
-            if kind.map(|k| k.is_dir()).unwrap_or(false) {
-                subdirs.push(entry.path());
-            } else {
-                root_files += 1;
-            }
-        }
-    }
-    // If there are already files at the root (e.g. pulsar.exe) or more than
-    // one subdirectory, don't try to flatten.
-    if root_files > 0 || subdirs.len() != 1 {
-        return;
-    }
-    let inner = &subdirs[0];
-    if let Ok(entries) = std::fs::read_dir(inner) {
-        for entry in entries.filter_map(|e| e.ok()) {
-            let name = entry.file_name();
-            let target = dest.join(&name);
-            let _ = if name.to_str().map(|n| n.ends_with('/')).unwrap_or(false) {
-                Ok(())
-            } else {
-                std::fs::rename(entry.path(), target)
-            };
-        }
-    }
-    let _ = std::fs::remove_dir_all(inner);
-}
-
-/// Ensure the engine executable sits at the install root under the canonical
-/// name (`pulsar.exe` on Windows, `pulsar` elsewhere). Nightly archives ship
-/// the binary as `pulsar_engine.exe`, possibly inside subdirectories, so we
-/// locate it and rename it into place.
-fn place_engine_binary_at_root(dest: &Path) {
-    let canonical = if cfg!(windows) {
-        "pulsar.exe"
-    } else {
-        "pulsar"
-    };
-    let root_target = dest.join(canonical);
-    if root_target.exists() {
-        return;
-    }
-    #[cfg(windows)]
-    let matches_binary = |name: &str| {
-        let lower = name.to_ascii_lowercase();
-        lower.starts_with("pulsar") && lower.ends_with(".exe")
-    };
-    #[cfg(not(windows))]
-    let matches_binary = |name: &str| {
-        let lower = name.to_ascii_lowercase();
-        lower == "pulsar" || (lower.starts_with("pulsar_") && !lower.contains('.'))
-    };
-    for entry in WalkDir::new(dest)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
+    let engine = canonical_or_same(dir);
+    if let Some(project) = projects
+        .iter()
+        .find(|project| canonical_or_same(project).starts_with(&engine))
     {
-        let name = entry.file_name().to_string_lossy();
-        if matches_binary(name.as_ref()) {
-            let _ = std::fs::rename(entry.path(), &root_target);
-            return;
-        }
-    }
-}
-
-/// Verify a downloaded archive against an expected digest (`sha256:<hex>` or
-/// bare hex) before it is trusted for extraction.
-fn verify_archive_digest(archive_path: &Path, digest: &str) -> Result<(), String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-
-    let expected = digest
-        .strip_prefix("sha256:")
-        .unwrap_or(digest)
-        .trim()
-        .to_lowercase();
-    let mut hasher = Sha256::new();
-    let mut file = std::fs::File::open(archive_path).map_err(|e| e.to_string())?;
-    let mut buf = [0u8; 8192];
-    loop {
-        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let actual = hex::encode(hasher.finalize());
-    if actual != expected {
         return Err(format!(
-            "Checksum mismatch for {}: expected sha256 {}, got {} — download was likely truncated, please retry",
-            archive_path.display(),
-            expected,
-            actual
+            "The project at {} is inside this engine's folder. Move it out before removing the engine.",
+            project.display()
         ));
     }
-    tracing::info!("Verified sha256 of {}", archive_path.display());
-    Ok(())
+    let refused = |e: String| format!("Could not remove the engine. Close it and try again: {e}");
+    check_not_in_use(dir).map_err(refused)?;
+    delete_aside()?;
+    std::fs::rename(dir, &aside).map_err(|e| refused(e.to_string()))?;
+    delete_aside()
 }
 
-fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    let file = std::fs::File::open(archive_path).map_err(|e| e.to_string())?;
-    let dec = flate2::read::GzDecoder::new(file);
-    let mut ar = tar::Archive::new(dec);
-    ar.unpack(dest_dir)
-        .map_err(|e| format!("Extract failed: {}", e))
-}
+const REMOVING_PREFIX: &str = ".removing-";
 
-/// Extract a `.zip` archive (e.g. a Nightly build containing the binary and
-/// PDB/symbol files) into `dest_dir`.
-fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    use std::io::Read;
-
-    let file = std::fs::File::open(archive_path).map_err(|e| e.to_string())?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("Invalid zip: {}", e))?;
-
-    for i in 0..zip.len() {
-        let mut entry = zip
-            .by_index(i)
-            .map_err(|e| format!("Read zip entry: {}", e))?;
-        let Some(rel) = entry.enclosed_name() else {
-            continue;
-        };
-        let out = dest_dir.join(rel);
-
-        if entry.is_dir() {
-            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-        } else {
-            if let Some(parent) = out.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::io::copy(
-                &mut entry,
-                &mut std::fs::File::create(&out).map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?;
+/// Delete what an earlier removal in `roots` could not.
+pub fn finish_removals(roots: &[PathBuf]) {
+    let leftovers = roots
+        .iter()
+        .filter_map(|root| std::fs::read_dir(root).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(REMOVING_PREFIX)
+        });
+    for leftover in leftovers {
+        if let Err(e) = std::fs::remove_dir_all(leftover.path()) {
+            tracing::warn!("Could not delete {}: {e}", leftover.path().display());
         }
+    }
+}
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Some(mode) = entry.unix_mode() {
-                if mode & 0o100 != 0 {
-                    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(mode))
-                        .map_err(|e| e.to_string())?;
-                }
-            }
+/// Fail if a file under `dir` is in use. Windows lets a folder be renamed while a program in it
+/// is running, and then deletes everything but that program, so this is checked beforehand.
+#[cfg(windows)]
+pub(crate) fn check_not_in_use(dir: &Path) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_WRITE_DATA: u32 = 0x2;
+    const DELETE: u32 = 0x0001_0000;
+
+    let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    for entry in std::fs::read_dir(dir).map_err(|e| failed(dir, e))? {
+        let entry = entry.map_err(|e| failed(dir, e))?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|e| failed(&path, e))?;
+        if kind.is_dir() {
+            check_not_in_use(&path)?;
+        } else if kind.is_file() {
+            // A running program cannot be opened for writing. A read-only file cannot either.
+            let read_only = entry
+                .metadata()
+                .map_err(|e| failed(&path, e))?
+                .permissions()
+                .readonly();
+            let access = if read_only {
+                DELETE
+            } else {
+                DELETE | FILE_WRITE_DATA
+            };
+            std::fs::OpenOptions::new()
+                .access_mode(access)
+                .open(&path)
+                .map_err(|e| failed(&path, e))?;
         }
     }
     Ok(())
 }
 
-fn download_asset_with_progress(
-    client: &reqwest::blocking::Client,
-    url: &str,
-    dest: &Path,
-    progress: &Arc<Mutex<DownloadProgress>>,
-) -> Result<(), String> {
-    let sample = Mutex::new((Instant::now(), 0_u64));
-    let report = |downloaded: u64, total: Option<u64>| {
-        let now = Instant::now();
-        let mut sample = sample.lock();
-        let elapsed = now.duration_since(sample.0).as_secs_f64();
-        let mut p = progress.lock();
-        let speed = if elapsed >= 0.15 {
-            let value = ((downloaded.saturating_sub(sample.1)) as f64 / elapsed) as u64;
-            *sample = (now, downloaded);
-            value
-        } else {
-            p.speed_bps
-        };
-        p.bytes_downloaded = downloaded;
-        p.total_bytes = total.unwrap_or(0);
-        p.speed_bps = speed;
-    };
-    let options = crate::service::download::StreamOptions {
-        progress: &report,
-        cancelled: &|| false,
-        resume: true,
-    };
-    crate::service::download::stream_to_file(client, url, dest, &options)?;
-    let mut p = progress.lock();
-    p.speed_bps = 0;
-    Ok(())
-}
-
-/// Delete the engine installed at `dir`. Refuses while one of `projects` is stored inside it,
-/// because deleting the engine would delete the project with it.
-pub fn remove_version(dir: &Path, projects: &[PathBuf]) -> Result<(), String> {
-    if dir.exists() {
-        let engine = canonical_or_same(dir);
-        if let Some(project) = projects
-            .iter()
-            .find(|project| canonical_or_same(project).starts_with(&engine))
-        {
-            return Err(format!(
-                "The project at {} is inside this engine's folder. Move it out before removing the engine.",
-                project.display()
-            ));
-        }
-        std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
-    }
+/// Other systems delete a running program along with its folder.
+#[cfg(not(windows))]
+pub(crate) fn check_not_in_use(_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
@@ -1218,6 +836,9 @@ pub fn open_install_dir(dir: &Path) {
 // ── Platform Helpers ────────────────────────────────────────────────────────
 
 pub fn platform_search_roots() -> Vec<PathBuf> {
+    if let Some(dir) = crate::util::path_helpers::test_dir() {
+        return vec![dir.join("engines")];
+    }
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .map(PathBuf::from)
@@ -1255,6 +876,9 @@ pub fn platform_search_roots() -> Vec<PathBuf> {
 }
 
 pub fn default_install_path() -> PathBuf {
+    if let Some(dir) = crate::util::path_helpers::test_dir() {
+        return dir.join("engines");
+    }
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .map(PathBuf::from)
@@ -1292,7 +916,7 @@ fn find_macos_app_bundle_asset<'a>(
 /// original executable-relative resources while making each version visible
 /// to Spotlight as a separate application.
 #[cfg(any(target_os = "macos", test))]
-fn prepare_macos_engine_app(dest: &Path, version: &str) -> std::io::Result<()> {
+pub(crate) fn prepare_macos_engine_app(dest: &Path, version: &str) -> std::io::Result<()> {
     let wrapper_info = dest.join("Contents/Info.plist");
     let engine_payload = dest.join("Contents/Resources/engine");
     if wrapper_info.is_file() && engine_payload.is_dir() {
@@ -2707,7 +2331,7 @@ mod engine_selection_tests {
             let engine = dir.path().join(folder);
             std::fs::create_dir(&engine).unwrap();
             std::fs::write(engine.join("pulsar"), b"engine").unwrap();
-            write_metadata(&engine, version).unwrap();
+            write_metadata_for(&engine, &engine, version).unwrap();
         }
         // A copied folder still names the folder it came from, so it is not listed.
         let copy = dir.path().join("copy");
@@ -2799,6 +2423,28 @@ mod user_data_tests {
         url
     }
 
+    /// Install the bare executable served at `url` into `engine`.
+    pub(super) fn install_from(url: &str, engine: &Path, version: &str) -> DownloadProgress {
+        let asset = GitHubAsset {
+            name: "pulsar".to_string(),
+            browser_download_url: format!("{url}/pulsar"),
+            size: 0,
+            digest: None,
+        };
+        let release = GitHubRelease {
+            tag_name: version.to_string(),
+            name: String::new(),
+            body: String::new(),
+            assets: vec![asset.clone()],
+            prerelease: false,
+            published_at: String::new(),
+        };
+        let progress = Arc::new(Mutex::new(DownloadProgress::default()));
+        crate::service::engine_install::install(&release, &asset, engine, progress.clone());
+        let progress = progress.lock().clone();
+        progress
+    }
+
     /// The files under `dir` that are not the engines', with their contents.
     fn user_files(dir: &Path) -> Vec<(PathBuf, String)> {
         let mut files: Vec<_> = [
@@ -2828,6 +2474,43 @@ mod user_data_tests {
     }
 
     #[test]
+    fn a_removal_that_stopped_half_way_can_be_finished() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = root.path().join("0.3.0");
+        let aside = root.path().join(".removing-0.3.0");
+
+        std::fs::create_dir_all(&aside).unwrap();
+        remove_version(&engine, &[]).unwrap();
+        assert!(!aside.exists());
+
+        std::fs::create_dir_all(&aside).unwrap();
+        std::fs::create_dir_all(&engine).unwrap();
+        finish_removals(&[root.path().to_path_buf()]);
+        assert!(!aside.exists());
+        assert!(engine.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_engine_with_a_file_in_use_is_left_whole() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let engine = root.path().join("0.3.0");
+        std::fs::create_dir_all(&engine).unwrap();
+        std::fs::write(engine.join("a.txt"), "a").unwrap();
+        std::fs::write(engine.join("running.dll"), "b").unwrap();
+        // Shared with nobody, so it cannot be opened, as a running program cannot.
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(engine.join("running.dll"))
+            .unwrap();
+
+        remove_version(&engine, &[]).unwrap_err();
+        assert!(engine.join("a.txt").exists());
+    }
+
+    #[test]
     fn installing_updating_and_removing_engines_leaves_user_data_alone() {
         let dir = user_data();
         let before = user_files(dir.path());
@@ -2836,8 +2519,7 @@ mod user_data_tests {
         let new = dir.path().join("0.10.0");
         // Install, install a newer one beside it, then reinstall the newer one.
         for (engine, version) in [(&old, "0.9.0"), (&new, "0.10.0"), (&new, "0.10.0")] {
-            download_and_extract_blocking(&format!("{url}/pulsar"), engine, version, |_| {}, None)
-                .unwrap();
+            assert_eq!(install_from(&url, engine, version).error, None);
         }
         assert_eq!(user_files(dir.path()), before);
 
@@ -2881,15 +2563,7 @@ mod offline_tests {
     fn a_download_without_a_network_fails_with_advice_and_leaves_no_engine() {
         let dir = tempfile::tempdir().unwrap();
         let engine = dir.path().join("0.9.0");
-        let progress = Arc::new(Mutex::new(DownloadProgress::default()));
-        download_and_extract_with_progress(
-            &format!("{}/pulsar", closed_port()),
-            &engine,
-            "0.9.0",
-            progress.clone(),
-            None,
-        );
-        let progress = progress.lock();
+        let progress = super::user_data_tests::install_from(&closed_port(), &engine, "0.9.0");
         assert!(progress.done);
         let error = progress.error.clone().unwrap();
         assert!(error.contains("Check your internet connection"), "{error}");

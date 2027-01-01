@@ -467,24 +467,18 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
-        let recent_projects_path = directories::ProjectDirs::from("com", "Pulsar", "Pulsar_Engine")
-            .map(|d| d.data_dir().join("recent_projects.json"))
-            .unwrap_or_else(|| PathBuf::from("recent_projects.json"));
+        let recent_projects_path = crate::util::path_helpers::recent_projects_path();
         let recent_projects =
             crate::service::project_service::RecentProjectsList::load(&recent_projects_path);
         let templates = get_default_templates();
 
-        let cloud_servers_path = directories::ProjectDirs::from("com", "Pulsar", "Pulsar_Engine")
-            .map(|d| d.data_dir().join("cloud_servers.json"))
-            .unwrap_or_else(|| PathBuf::from("cloud_servers.json"));
+        let cloud_servers_path = crate::util::path_helpers::cloud_servers_path();
         let cloud_servers = crate::service::credential_store::load_cloud_servers(
             &cloud_servers_path,
             &crate::service::credential_store::Keychain,
         );
 
-        let appdata = directories::ProjectDirs::from("com", "Pulsar", "Pulsar_Engine")
-            .map(|d| d.data_dir().to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("."));
+        let appdata = crate::util::path_helpers::appdata_dir();
         let registries_path = appdata.join("registries");
         let src_engine_config_path = appdata.join("src_engine.txt");
         let src_engine_path: Option<PathBuf> = std::fs::read_to_string(&src_engine_config_path)
@@ -492,6 +486,10 @@ impl AppState {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
+        std::thread::spawn(|| {
+            use crate::service::installer_service as installer;
+            installer::finish_removals(&installer::platform_search_roots());
+        });
         let installed_versions = crate::service::installer_service::installed_versions_with_src(
             src_engine_path.as_deref(),
         );

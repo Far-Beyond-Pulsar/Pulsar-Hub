@@ -83,6 +83,9 @@ version = "0.1.0"
 
     /// Where new projects go when no location is chosen.
     pub fn default_projects_dir() -> PathBuf {
+        if let Some(dir) = crate::util::path_helpers::test_dir() {
+            return dir.join("projects");
+        }
         directories::UserDirs::new()
             .map(|dirs| {
                 dirs.document_dir()
