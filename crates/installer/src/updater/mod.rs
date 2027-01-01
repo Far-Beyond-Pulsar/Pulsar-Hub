@@ -71,7 +71,14 @@ async fn fetch_manifest_signature(client: &reqwest::Client) -> Result<Vec<u8>> {
 }
 
 fn verify_manifest_signature(manifest_bytes: &[u8], sig_bytes: &[u8]) -> Result<()> {
-    let verifying_key = manifest_verifying_key()?;
+    verify_signed_by(&manifest_verifying_key()?, manifest_bytes, sig_bytes)
+}
+
+fn verify_signed_by(
+    verifying_key: &VerifyingKey,
+    manifest_bytes: &[u8],
+    sig_bytes: &[u8],
+) -> Result<()> {
     let signature = Signature::from_slice(sig_bytes)
         .context("update manifest signature has invalid length (expected 64 bytes)")?;
     verifying_key.verify(manifest_bytes, &signature).context(
@@ -161,4 +168,32 @@ pub async fn check_and_update() -> Result<bool> {
         manifest.latest_version
     );
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    #[test]
+    fn only_the_manifest_the_key_signed_is_accepted() {
+        let signing = SigningKey::from_bytes(&[7; 32]);
+        let key = signing.verifying_key();
+        let manifest = br#"{"latest_version":"1.2.3"}"#;
+        let signature = signing.sign(manifest).to_bytes();
+
+        verify_signed_by(&key, manifest, &signature).unwrap();
+        let altered = br#"{"latest_version":"9.9.9"}"#;
+        assert!(verify_signed_by(&key, altered, &signature).is_err());
+        assert!(verify_signed_by(&key, manifest, &signature[..63]).is_err());
+        assert!(verify_signed_by(&key, manifest, &[0; 64]).is_err());
+        let other = SigningKey::from_bytes(&[8; 32]).verifying_key();
+        assert!(verify_signed_by(&other, manifest, &signature).is_err());
+    }
+
+    #[test]
+    fn the_key_built_into_the_hub_is_a_key() {
+        let bytes = hex::decode(MANIFEST_SIGNING_PUBKEY).unwrap();
+        VerifyingKey::from_bytes(&bytes.try_into().unwrap()).unwrap();
+    }
 }
