@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use gpui::RenderImage;
 
+use crate::service::installer_service::{is_nightly, GitHubRelease, ENGINE_REPO};
+
 #[derive(Clone)]
 pub struct HomeSlide {
     pub kind: String,
@@ -95,34 +97,42 @@ fn load_blog_slides() -> Vec<(HomeSlide, String)> {
 }
 
 fn load_release_slides() -> Vec<HomeSlide> {
-    let mut slides = Vec::new();
-    match crate::service::installer_service::fetch_repo_releases_blocking(
-        "Far-Beyond-Pulsar/Pulsar-Native",
-        1,
-    ) {
-        Ok(releases) => {
-            for release in releases.into_iter().take(3) {
-                let title = if release.name.trim().is_empty() {
-                    release.tag_name.clone()
-                } else {
-                    release.name
-                };
-                slides.push(HomeSlide {
-                    kind: "Pulsar Engine Release".into(),
-                    title,
-                    description: strip_markdown(&release.body),
-                    date: release.published_at.chars().take(10).collect(),
-                    url: format!(
-                        "https://github.com/Far-Beyond-Pulsar/Pulsar-Native/releases/tag/{}",
-                        release.tag_name
-                    ),
-                    image: None,
-                });
-            }
+    use crate::service::installer_service::fetch_repo_releases_blocking;
+    match fetch_repo_releases_blocking(ENGINE_REPO, 1) {
+        Ok(releases) => release_slides(releases),
+        Err(error) => {
+            tracing::warn!("Could not load engine releases for home: {error}");
+            Vec::new()
         }
-        Err(error) => tracing::warn!("Could not load engine releases for home: {error}"),
     }
-    slides
+}
+
+/// The news slides for the newest three releases. Nightlies are left out: one is published
+/// every few hours.
+fn release_slides(releases: Vec<GitHubRelease>) -> Vec<HomeSlide> {
+    releases
+        .into_iter()
+        .filter(|release| !is_nightly(&release.tag_name))
+        .take(3)
+        .map(|release| {
+            let title = if release.name.trim().is_empty() {
+                release.tag_name.clone()
+            } else {
+                release.name
+            };
+            HomeSlide {
+                kind: "Pulsar Engine Release".into(),
+                title,
+                description: strip_markdown(&release.body),
+                date: release.published_at.chars().take(10).collect(),
+                url: format!(
+                    "https://github.com/{ENGINE_REPO}/releases/tag/{}",
+                    release.tag_name
+                ),
+                image: None,
+            }
+        })
+        .collect()
 }
 
 fn json_text(value: &serde_json::Value, key: &str) -> String {
@@ -159,4 +169,28 @@ fn strip_markdown(body: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     cleaned.chars().take(360).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: GPUI exports a `test` attribute of its own.
+    use super::{release_slides, GitHubRelease};
+
+    #[test]
+    fn nightlies_are_not_news() {
+        let releases = ["nightly-a", "v0.3.2", "nightly-b", "v0.3.1", "v0.3.0", "v0.2.42"]
+            .map(|tag| GitHubRelease {
+                tag_name: tag.to_string(),
+                name: String::new(),
+                body: String::new(),
+                assets: Vec::new(),
+                prerelease: tag.starts_with("nightly-"),
+                published_at: String::new(),
+            });
+        let titles: Vec<String> = release_slides(releases.to_vec())
+            .into_iter()
+            .map(|slide| slide.title)
+            .collect();
+        assert_eq!(titles, ["v0.3.2", "v0.3.1", "v0.3.0"]);
+    }
 }

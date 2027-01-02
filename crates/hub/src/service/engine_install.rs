@@ -386,7 +386,7 @@ fn finish_archive(dir: &Path, is_zip: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Many archives (e.g. Nightly zips) wrap everything in a single top-level
+/// Many archives wrap everything in a single top-level
 /// folder. If `dest` contains exactly one directory and no root files, hoist
 /// that folder's contents up into `dest` so the engine binary ends up at the
 /// install root.
@@ -418,8 +418,8 @@ fn flatten_archive_root(dest: &Path) {
 }
 
 /// Ensure the engine executable sits at the install root under the canonical
-/// name (`pulsar.exe` on Windows, `pulsar` elsewhere). Nightly archives ship
-/// the binary as `pulsar_engine.exe`, possibly inside subdirectories, so we
+/// name (`pulsar.exe` on Windows, `pulsar` elsewhere). Archives ship the
+/// binary as `pulsar_engine`, possibly inside subdirectories, so we
 /// locate it and rename it into place.
 fn place_engine_binary_at_root(dest: &Path) {
     let canonical = if cfg!(windows) {
@@ -462,8 +462,7 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("Extract failed: {}", e))
 }
 
-/// Extract a `.zip` archive (e.g. a Nightly build containing the binary and
-/// PDB/symbol files) into `dest_dir`.
+/// Extract a `.zip` archive into `dest_dir`.
 fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     let file = std::fs::File::open(archive_path).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("Invalid zip: {}", e))?;
@@ -537,8 +536,9 @@ mod tests {
         assert!(must_be_signed(&release("v0.3.0"), &official));
         assert!(must_be_signed(&release("v0.4.0-beta.1"), &official));
         assert!(!must_be_signed(&release("v0.2.42"), &official));
+        // Nightlies come from the same repository and are not signed.
         let nightly = asset(
-            "https://github.com/Far-Beyond-Pulsar/Nightly/releases/download/n/a.zip",
+            &format!("{ENGINE_DOWNLOADS}nightly-d295763/pulsar_engine-linux-x86_64.tar.gz"),
             1,
         );
         assert!(!must_be_signed(&release("nightly-d295763"), &nightly));

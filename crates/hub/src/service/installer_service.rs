@@ -49,14 +49,22 @@ pub struct GitHubAsset {
     pub digest: Option<String>,
 }
 
+/// The repository every engine release, nightlies included, is published in.
+pub const ENGINE_REPO: &str = "Far-Beyond-Pulsar/Pulsar-Native";
+
+/// Whether a release tag or recorded version names a nightly build.
+pub fn is_nightly(version: &str) -> bool {
+    version.trim().to_ascii_lowercase().starts_with("nightly-")
+}
+
 /// A release channel a user can opt into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReleaseChannel {
-    /// Anything `>= 1.0.0` from the main Pulsar-Native repo.
+    /// Releases `>= 1.0.0`.
     Stable,
-    /// Anything `< 1.0.0` from the main Pulsar-Native repo.
+    /// Releases `< 1.0.0`.
     Alpha,
-    /// Anything from the dedicated Nightly repo.
+    /// The `nightly-<commit>` pre-releases.
     Nightly,
 }
 
@@ -75,17 +83,15 @@ impl ReleaseChannel {
         }
     }
 
+    /// The repository the channel's releases are published in.
     pub fn repo(&self) -> &'static str {
-        match self {
-            ReleaseChannel::Stable | ReleaseChannel::Alpha => "Far-Beyond-Pulsar/Pulsar-Native",
-            ReleaseChannel::Nightly => "Far-Beyond-Pulsar/Nightly",
-        }
+        ENGINE_REPO
     }
 
     /// Whether this channel would show `release` (repo + version scoped).
     pub fn includes(&self, release: &GitHubRelease) -> bool {
         match self {
-            ReleaseChannel::Nightly => true,
+            ReleaseChannel::Nightly => is_nightly(&release.tag_name),
             ReleaseChannel::Stable => version_major(&release.tag_name)
                 .map(|m| m >= 1)
                 .unwrap_or(false),
@@ -123,10 +129,7 @@ impl ChannelSource {
 
 /// The canonical set of repos used as release sources.
 pub fn default_channel_sources() -> Vec<ChannelSource> {
-    vec![
-        ChannelSource::new(ReleaseChannel::Stable.repo()),
-        ChannelSource::new(ReleaseChannel::Nightly.repo()),
-    ]
+    vec![ChannelSource::new(ENGINE_REPO)]
 }
 
 /// Parse the leading numeric major/minor from a release tag for version checks.
@@ -161,7 +164,7 @@ pub fn parse_version(tag: &str) -> Option<(u64, u64, u64)> {
 /// string. `">0.1.0"` → `0.1.0`; a `nightly-…` tag yields `None`.
 pub fn required_min_version(required: &str) -> Option<(u64, u64, u64)> {
     let t = required.trim();
-    if t.to_lowercase().starts_with("nightly-") {
+    if is_nightly(t) {
         return None;
     }
     parse_version(t)
@@ -197,7 +200,7 @@ pub fn installed_satisfies(installed_version: &str, required: &str) -> bool {
     if req.eq_ignore_ascii_case("src") {
         return installed_version.trim().eq_ignore_ascii_case("src");
     }
-    if req.to_lowercase().starts_with("nightly-") {
+    if is_nightly(req) {
         return installed_version.trim() == req;
     }
     let Some(min) = required_min_version(req) else {
@@ -302,7 +305,7 @@ pub fn pick_release_tag(releases: &[GitHubRelease], required: &str) -> Option<St
     if let Some(release) = releases.iter().find(|r| r.tag_name == required) {
         return Some(release.tag_name.clone());
     }
-    if required.to_lowercase().starts_with("nightly-") {
+    if is_nightly(required) {
         return None;
     }
     let min = required_min_version(required)?;
@@ -313,6 +316,30 @@ pub fn pick_release_tag(releases: &[GitHubRelease], required: &str) -> Option<St
                 && parse_version(&r.tag_name).is_some_and(|v| v >= min)
         })
         .map(|r| r.tag_name.clone())
+}
+
+/// Why a project's nightly build cannot be downloaded, or `None` when it can, when `required`
+/// names no nightly, or when the releases have not been read yet. Old nightlies are deleted
+/// as new ones are published, and the newest are on the first page.
+pub fn unavailable_nightly(sources: &[ChannelSource], required: &str) -> Option<String> {
+    let required = required.trim();
+    if !is_nightly(required) || !sources.iter().any(|s| s.page > 0 && s.error.is_none()) {
+        return None;
+    }
+    let release = sources
+        .iter()
+        .flat_map(|s| &s.fetched)
+        .find(|r| r.tag_name == required);
+    match release {
+        Some(release) if find_platform_asset(release).is_some() => None,
+        Some(_) => Some(format!(
+            "The nightly build “{required}” has no download for this computer."
+        )),
+        None => Some(format!(
+            "The nightly build “{required}” can no longer be downloaded: only the newest \
+             nightlies are kept."
+        )),
+    }
 }
 
 /// Sort `releases` newest-first by their publish date.
@@ -578,16 +605,12 @@ fn fetch_releases_from(
 
 /// The `(repo, tag)` GitHub identifiers for a given installed engine version.
 fn repo_tag_for_version(version: &str) -> (&'static str, String) {
-    if version.to_lowercase().starts_with("nightly-") {
-        ("Far-Beyond-Pulsar/Nightly", version.to_string())
+    let tag = if is_nightly(version) || version.starts_with(['v', 'V']) {
+        version.to_string()
     } else {
-        let t = if version.starts_with(['v', 'V']) {
-            version.to_string()
-        } else {
-            format!("v{}", version)
-        };
-        ("Far-Beyond-Pulsar/Pulsar-Native", t)
-    }
+        format!("v{}", version)
+    };
+    (ENGINE_REPO, tag)
 }
 
 /// Fetch the GitHub **release notes** (release `body`) for a given installed
@@ -662,16 +685,6 @@ pub fn find_platform_asset(release: &GitHubRelease) -> Option<&GitHubAsset> {
             return Some(a);
         }
     }
-    // Nightly builds use `Pulsar-Native_<platform>_<hash>.zip` naming.
-    if let Some(token) = nightly_platform_token(&os, &arch) {
-        let needle = format!("pulsar-native_{}_", token);
-        if let Some(a) = release.assets.iter().find(|a| {
-            let n = a.name.to_lowercase();
-            n.starts_with("pulsar-native_") && n.contains(&needle) && n.ends_with(".zip")
-        }) {
-            return Some(a);
-        }
-    }
     release.assets.iter().find(|a| {
         let n = a.name.to_lowercase();
         n.contains(&os)
@@ -681,19 +694,6 @@ pub fn find_platform_asset(release: &GitHubRelease) -> Option<&GitHubAsset> {
             // A relay is a server, not an engine.
             && !n.contains("relay")
     })
-}
-
-/// Map the current OS/arch to the Nightly asset platform token.
-fn nightly_platform_token(os: &str, arch: &str) -> Option<String> {
-    match (os, arch) {
-        ("windows", "x86_64") => Some("x64".to_string()),
-        ("windows", "aarch64") => Some("arm64".to_string()),
-        ("macos", "x86_64") => Some("macos-x64".to_string()),
-        ("macos", "aarch64") => Some("macos-arm64".to_string()),
-        ("linux", "x86_64") => Some("linux-x64".to_string()),
-        ("linux", "aarch64") => Some("linux-arm64".to_string()),
-        _ => None,
-    }
 }
 
 // ── Download Progress ──────────────────────────────────────────────────────
@@ -1673,7 +1673,7 @@ fn launch_engine_inner(
     let engine_dir = install_dir.to_path_buf();
 
     // Resolve the engine binary, tolerating the alternate `pulsar_engine.*`
-    // name that Nightly archives ship and older installs may still use.
+    // name that packages ship and older installs may still use.
     #[cfg(target_os = "macos")]
     let exe = find_macos_engine_binary(&engine_dir);
     #[cfg(not(target_os = "macos"))]
@@ -2352,7 +2352,7 @@ mod engine_selection_tests {
     fn the_selected_channels_decide_what_is_listed() {
         let mut sources = default_channel_sources();
         sources[0].fetched = vec![release("v0.9.0", 1), release("v1.0.0", 3)];
-        sources[1].fetched = vec![release("nightly-abc", 2)];
+        sources[0].fetched.push(release("nightly-abc", 2));
         let tags = |channels: &[ReleaseChannel]| -> Vec<String> {
             releases_for_channels(&sources, channels)
                 .into_iter()
@@ -2367,6 +2367,38 @@ mod engine_selection_tests {
             ["v1.0.0", "nightly-abc", "v0.9.0"]
         );
         assert!(tags(&[]).is_empty());
+    }
+
+    #[test]
+    fn nightlies_come_from_the_engine_repository() {
+        let sources = default_channel_sources();
+        assert_eq!(sources.len(), 1);
+        for channel in ReleaseChannel::ALL {
+            assert_eq!(channel.repo(), sources[0].repo);
+        }
+        assert!(!ReleaseChannel::Nightly.includes(&release("v1.0.0", 1)));
+        assert_eq!(
+            repo_tag_for_version("nightly-abc"),
+            (ENGINE_REPO, "nightly-abc".to_string())
+        );
+    }
+
+    #[test]
+    fn a_nightly_that_was_deleted_is_reported() {
+        let mut sources = default_channel_sources();
+        // Nothing is known before the releases are read.
+        assert_eq!(unavailable_nightly(&sources, "nightly-abc"), None);
+        sources[0].page = 1;
+        sources[0].fetched = vec![release("nightly-abc", 2), release("v0.9.0", 1)];
+        assert_eq!(unavailable_nightly(&sources, "nightly-abc"), None);
+        assert_eq!(unavailable_nightly(&sources, "0.9.0"), None);
+        assert!(unavailable_nightly(&sources, "nightly-old")
+            .is_some_and(|reason| reason.contains("no longer")));
+        sources[0].fetched[0].assets.clear();
+        assert!(unavailable_nightly(&sources, "nightly-abc")
+            .is_some_and(|reason| reason.contains("this computer")));
+        sources[0].error = Some("offline".to_string());
+        assert_eq!(unavailable_nightly(&sources, "nightly-old"), None);
     }
 
     #[test]

@@ -34,7 +34,7 @@ The Pulsar editor no longer embeds a project browser or launcher. **The engine b
 - **Clone from Git** — clone any repository and register it as a project, with an upstream-remote prompt for forks.
 
 ### Engine version management
-- Browse official releases by channel (**Stable / Nightly**, multiple source repos), read release notes, install/uninstall any version side-by-side.
+- Browse official releases by channel (**Stable / Alpha / Nightly**, all from Pulsar-Native), read release notes, install/uninstall any version side-by-side.
 - Installs land in `%LOCALAPPDATA%\Programs\Pulsar\<version>` on Windows, `/Applications/Pulsar` on macOS, `~/.local/share/pulsar/<version>` on Linux.
 - **Source builds**: point the Hub at a local checkout of Pulsar-Native (the special `src` version) and it builds the editor with every plugin linked in, as the engine's `just run-linked` does (`just` itself is not needed), shows the progress on the project and in the Downloads panel, where the build can also be stopped, then launches the result from the checkout.
 - Per-project auto-install: opening a project pinned to an engine you don't have prompts to fetch it automatically.
